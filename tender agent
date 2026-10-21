@@ -1,0 +1,58 @@
+const fs = require('fs');
+
+// 1. Define your search criteria
+const KEYWORDS = [
+  'website', 'web', 'portal', 'software', 'app', 'application', 
+  'hosting', 'digital', 'development', 'system', 'platform'
+];
+
+// 2. Read the JSON file
+const rawData = fs.readFileSync('01072026.json', 'utf8');
+const data = JSON.parse(rawData);
+
+// 3. The 'Releases' array holds all the tenders
+const tenders = data.Releases || data.releases; 
+
+console.log(`🔍 Scanning ${tenders.length} tenders for web development keywords...\n`);
+
+let matches = [];
+
+// 4. Loop through every tender
+tenders.forEach(item => {
+  const tender = item.tender;
+  
+  // Combine title and description to search for keywords
+  const searchText = `${tender.title} ${tender.description}`.toLowerCase();
+  
+  // Check if any keyword is found
+  const foundKeywords = KEYWORDS.filter(kw => searchText.includes(kw));
+  
+  if (foundKeywords.length > 0) {
+    matches.push({
+      title: tender.title,
+      description: tender.description.substring(0, 150) + '...', // Truncate for readability
+      buyer: item.buyer.name,
+      closingDate: tender.tenderPeriod.endDate,
+      keywords: foundKeywords.join(', '),
+      documentLink: tender.documents && tender.documents[0] ? tender.documents[0].url : 'No docs'
+    });
+  }
+});
+
+// 5. Print the results
+if (matches.length === 0) {
+  console.log("No matching tenders found in this dataset.");
+} else {
+  console.log(`🎉 Found ${matches.length} relevant tenders!\n`);
+  console.log("=========================================\n");
+  
+  matches.forEach((match, index) => {
+    console.log(`${index + 1}. ${match.title}`);
+    console.log(`   🏢 Buyer: ${match.buyer}`);
+    console.log(`   📅 Closes: ${new Date(match.closingDate).toLocaleDateString()}`);
+    console.log(`   🔑 Matches: ${match.keywords}`);
+    console.log(`   📝 Desc: ${match.description}`);
+    console.log(`   🔗 Docs: ${match.documentLink}`);
+    console.log("-----------------------------------------\n");
+  });
+}

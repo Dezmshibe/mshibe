@@ -1,0 +1,13 @@
+﻿{
+  "name": "taskflow",
+  "version": "1.0.0",
+  "description": "A calm task manager",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.0",
+    "ejs": "^3.1.10"
+  }
+}

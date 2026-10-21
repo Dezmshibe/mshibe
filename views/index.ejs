@@ -1,0 +1,40 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TaskFlow - Get things done</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <main class="app">
+    <header class="app__header">
+      <h1>TaskFlow</h1>
+      <p class="subtitle">A calm place to plan your day.</p>
+    </header>
+
+    <form id="task-form" class="task-form" autocomplete="off">
+      <label for="task-input" class="sr-only">New task</label>
+      <input id="task-input" name="title" type="text"
+             placeholder="What needs doing?" required maxlength="120" />
+      <button type="submit">Add</button>
+    </form>
+
+    <ul id="task-list" class="task-list" aria-live="polite">
+      <% tasks.forEach(task => { %>
+        <li class="task <%= task.done ? 'task--done' : '' %>" data-id="<%= task.id %>">
+          <button class="task__toggle" aria-label="Toggle task">
+            <span class="check"><%= task.done ? '✓' : '' %></span>
+          </button>
+          <span class="task__title"><%= task.title %></span>
+          <button class="task__delete" aria-label="Delete task">×</button>
+        </li>
+      <% }) %>
+    </ul>
+
+    <p id="empty-state" class="empty" hidden>Nothing here yet. Add your first task above.</p>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

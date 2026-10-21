@@ -1,0 +1,256 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MSHIBE GROUP | Tender Dashboard</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+
+  <!-- LIVE SCANNING OVERLAY -->
+  <div id="scanning-overlay" class="scanning-overlay">
+    <div class="scanner-box">
+      <div class="radar">
+        <div class="radar-sweep"></div>
+        <div class="radar-circle"></div>
+      </div>
+      <h2>Connecting to National Treasury...</h2>
+      <p id="scanning-status">Fetching live tenders from eTenders API</p>
+      <div class="progress-bar"><div class="progress-fill"></div></div>
+    </div>
+  </div>
+
+  <!-- Top Navigation Bar -->
+  <nav class="navbar">
+    <div class="nav-container">
+      <div class="logo">
+        <span class="logo-icon">M</span>
+        <span>MSHIBE GROUP</span>
+      </div>
+      <div class="nav-status">
+        <span class="pulse"></span> Live Data Connected
+      </div>
+    </div>
+  </nav>
+
+  <main class="container">
+    
+    <!-- Page Header -->
+    <header class="header">
+      <h1>Tender Dashboard</h1>
+      <p class="subtitle">Real-time web development opportunities in South Africa.</p>
+    </header>
+
+    <!-- MSHIBE GROUP Bid Readiness -->
+    <section class="readiness-panel">
+      <div class="readiness-header">
+        <h2>Bid Readiness Checklist</h2>
+        <p>Complete these requirements to unlock bidding on government tenders.</p>
+      </div>
+      <div class="readiness-grid">
+        <div class="readiness-item">
+          <div class="readiness-icon">1</div>
+          <div class="readiness-content">
+            <h3>CSD Registration</h3>
+            <p>National Treasury Central Supplier Database</p>
+            <label class="toggle">
+              <input type="checkbox" id="check-csd" onchange="saveReadiness()">
+              <span class="slider"></span>
+              <span class="toggle-label">Completed</span>
+            </label>
+          </div>
+        </div>
+        
+        <div class="readiness-item">
+          <div class="readiness-icon">2</div>
+          <div class="readiness-content">
+            <h3>SARS Tax Compliance</h3>
+            <p>Tax Compliance Status (TCS) PIN</p>
+            <label class="toggle">
+              <input type="checkbox" id="check-sars" onchange="saveReadiness()">
+              <span class="slider"></span>
+              <span class="toggle-label">Completed</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="readiness-item">
+          <div class="readiness-icon">3</div>
+          <div class="readiness-content">
+            <h3>B-BBEE Certificate</h3>
+            <p>Affidavit for EME / QSE</p>
+            <label class="toggle">
+              <input type="checkbox" id="check-bbbee" onchange="saveReadiness()">
+              <span class="slider"></span>
+              <span class="toggle-label">Completed</span>
+            </label>
+          </div>
+        </div>
+      </div>
+      <div id="readiness-warning" class="readiness-warning">
+        ⚠️ You cannot submit bids until all 3 are completed.
+      </div>
+    </section>
+
+    <!-- Stats Grid -->
+    <section class="stats-grid">
+      <div class="stat-card">
+        <span class="stat-label">Total Live Tenders</span>
+        <span class="stat-value">{{ stats.total }}</span>
+        <span class="stat-desc">Across all industries</span>
+      </div>
+      <div class="stat-card border-green">
+        <span class="stat-label">Priority A (Web)</span>
+        <span class="stat-value text-green">{{ stats.priority_a }}</span>
+        <span class="stat-desc">Score 8+ | Perfect match</span>
+      </div>
+      <div class="stat-card border-amber">
+        <span class="stat-label">Priority B (Tech)</span>
+        <span class="stat-value text-amber">{{ stats.priority_b }}</span>
+        <span class="stat-desc">Score 5-7 | Good fit</span>
+      </div>
+    </section>
+
+    <!-- Search & Filter Bar -->
+    <div class="toolbar">
+      <form class="search-form" method="get" onsubmit="event.preventDefault(); triggerSearch(this);">
+        <input type="text" name="q" value="{{ query }}" placeholder="Search by title, buyer, or description..." />
+        <button type="submit">Search</button>
+      </form>
+      
+      {% if query %}<a href="/" class="btn-clear">Clear</a>{% endif %}
+      
+      <div class="debug-pill">
+        <strong>System:</strong> {{ debug_info }}
+      </div>
+    </div>
+
+    <!-- Tender List -->
+    {% if not tenders %}
+      <div class="empty-state">
+        <h3>No matching tenders found</h3>
+        <p>Try adjusting your search criteria or check back later.</p>
+      </div>
+    {% else %}
+      <div class="tender-grid">
+        {% for t in tenders %}
+          <article class="tender-card">
+            <div class="card-header">
+              <div class="badge badge--{{ 'high' if t.score >= 8 else ('mid' if t.score >= 5 else 'low') }}">
+                {{ t.score }}/10
+              </div>
+              {% if t.days_left is not none and t.days_left <= 7 %}
+                <div class="badge badge--urgent">Closing Soon ({{ t.days_left }}d)</div>
+              {% endif %}
+            </div>
+            
+            <h2 class="card-title">{{ t.title }}</h2>
+            <p class="card-buyer">🏢 {{ t.buyer }}</p>
+            
+            <div class="card-meta">
+              <span>📅 <strong>{{ t.closing }}</strong></span>
+              {% if t.matched_terms %}<span>🔑 {{ t.matched_terms }}</span>{% endif %}
+            </div>
+            
+            <p class="card-desc">{{ t.desc }}</p>
+            
+            <div class="card-footer">
+              {% if t.link %}
+                <a href="{{ t.link }}" target="_blank" rel="noopener" class="btn-primary">View Document</a>
+              {% else %}
+                <span class="text-muted">No link available</span>
+              {% endif %}
+            </div>
+          </article>
+        {% endfor %}
+      </div>
+    {% endif %}
+
+    <!-- Live Ticker -->
+    {% if tenders %}
+    <div class="ticker-wrap">
+      <div class="ticker">
+        <div class="ticker__item">📡 LIVE FEED: Latest tender found - {{ tenders[0].title }} (Closes: {{ tenders[0].closing }})</div>
+        <div class="ticker__item">⚡ System Status: Connected to National Treasury API</div>
+        <div class="ticker__item">🎯 Filtered for: Web Development, Hosting, CMS</div>
+        <div class="ticker__item">🔍 Scanned {{ stats.total }} matches across all industries today</div>
+      </div>
+    </div>
+    {% endif %}
+    
+  </main>
+
+  <!-- JavaScript Logic -->
+  <script>
+    // 1. Readiness Tracker
+    function saveReadiness() {
+      const csd = document.getElementById('check-csd').checked;
+      const sars = document.getElementById('check-sars').checked;
+      const bbbee = document.getElementById('check-bbbee').checked;
+      
+      localStorage.setItem('mshibe_csd', csd);
+      localStorage.setItem('mshibe_sars', sars);
+      localStorage.setItem('mshibe_bbbee', bbbee);
+      
+      updateWarning(csd, sars, bbbee);
+    }
+
+    function updateWarning(csd, sars, bbbee) {
+      const warning = document.getElementById('readiness-warning');
+      if (csd && sars && bbbee) {
+        warning.style.display = 'none';
+      } else {
+        warning.style.display = 'block';
+      }
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      const csd = localStorage.getItem('mshibe_csd') === 'true';
+      const sars = localStorage.getItem('mshibe_sars') === 'true';
+      const bbbee = localStorage.getItem('mshibe_bbbee') === 'true';
+      
+      document.getElementById('check-csd').checked = csd;
+      document.getElementById('check-sars').checked = sars;
+      document.getElementById('check-bbbee').checked = bbbee;
+      
+      updateWarning(csd, sars, bbbee);
+    });
+
+    // 2. Loading Radar Animation
+    function showLoading() {
+      const overlay = document.getElementById('scanning-overlay');
+      overlay.style.display = 'flex';
+      
+      const statuses = [
+        "Establishing secure connection...",
+        "Requesting OCDS Release data...",
+        "Filtering out hardware & medical tenders...",
+        "Scoring web development matches...",
+        "Rendering dashboard..."
+      ];
+      
+      let i = 0;
+      const statusEl = document.getElementById('scanning-status');
+      
+      const interval = setInterval(() => {
+        if (i < statuses.length) {
+          statusEl.innerText = statuses[i];
+          i++;
+        } else {
+          clearInterval(interval);
+        }
+      }, 800); 
+    }
+
+    // 3. The Search Delay (This makes the radar visible!)
+    function triggerSearch(form) {
+      showLoading();
+      setTimeout(() => {
+        form.submit();
+      }, 3000); // Wait 3 seconds before actually searching
+    }
+  </script>
+</body>
+</html>
