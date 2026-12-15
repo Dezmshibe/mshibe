@@ -1,0 +1,107 @@
+[
+  {
+    "title": "SAB Foundation Social Innovation Awards",
+    "provider": "SAB Foundation",
+    "closing": "2027-12-31",
+    "description": "Grant funding for social innovations addressing South African challenges.",
+    "link": "https://sabfoundation.co.za/social-innovation-awards/"
+  },
+  {
+    "title": "SAB Foundation Tholoana Enterprise Programme",
+    "provider": "SAB Foundation",
+    "closing": "Rolling",
+    "description": "Business development support, mentorship and grant funding for small businesses.",
+    "link": "https://sabfoundation.co.za/tholoana-enterprise-programme/"
+  },
+  {
+    "title": "Technology Innovation Agency Seed Fund",
+    "provider": "TIA",
+    "closing": "Rolling",
+    "description": "Grant funding for early-stage technology startups to validate ideas.",
+    "link": "https://www.tia.org.za/seed-fund/"
+  },
+  {
+    "title": "Technology Innovation Agency Proof of Concept Fund",
+    "provider": "TIA",
+    "closing": "Rolling",
+    "description": "Funding to bridge the gap between R&D and commercialisation.",
+    "link": "https://www.tia.org.za/"
+  },
+  {
+    "title": "MICT SETA Discretionary Grants",
+    "provider": "MICT SETA",
+    "closing": "Rolling",
+    "description": "Grants for skills development in media, information and communication technologies.",
+    "link": "https://www.mict.org.za/"
+  },
+  {
+    "title": "National Lotteries Commission Grants",
+    "provider": "National Lotteries Commission",
+    "closing": "Rolling",
+    "description": "Charitable grants for arts, sport, heritage and welfare organisations.",
+    "link": "https://www.nlcsa.org.za/"
+  },
+  {
+    "title": "National Film and Video Foundation Funding",
+    "provider": "NFVF",
+    "closing": "Rolling",
+    "description": "Production, development and marketing grants for South African film projects.",
+    "link": "https://www.nfvf.co.za/"
+  },
+  {
+    "title": "National Arts Council Grants",
+    "provider": "National Arts Council",
+    "closing": "Rolling",
+    "description": "Project funding for arts organisations and individual artists.",
+    "link": "https://www.nac.org.za/"
+  },
+  {
+    "title": "Innovation Hub Seed Fund",
+    "provider": "The Innovation Hub",
+    "closing": "Rolling",
+    "description": "Seed-stage funding for Gauteng-based technology startups.",
+    "link": "https://www.theinnovationhub.com/"
+  },
+  {
+    "title": "Gauteng Enterprise Propeller Grants",
+    "provider": "GEP",
+    "closing": "Rolling",
+    "description": "Grants and business support services for Gauteng SMMEs.",
+    "link": "https://www.gep.co.za/"
+  },
+  {
+    "title": "Department of Small Business Development Grants",
+    "provider": "DSBD",
+    "closing": "Rolling",
+    "description": "Various grant programmes supporting SMMEs and cooperatives.",
+    "link": "http://www.dsbd.gov.za/"
+  },
+  {
+    "title": "Standard Bank Incubator Programme",
+    "provider": "Standard Bank",
+    "closing": "Rolling",
+    "description": "Incubation, mentorship and funding for early-stage businesses.",
+    "link": "https://www.standardbank.co.za/"
+  },
+  {
+    "title": "Nedbank Foundation Grants",
+    "provider": "Nedbank Foundation",
+    "closing": "Rolling",
+    "description": "Grant funding for education, entrepreneurship and community projects.",
+    "link": "https://www.nedbank.co.za/"
+  },
+  {
+    "title": "DG Murray Trust Innovation Grants",
+    "provider": "DG Murray Trust",
+    "closing": "Rolling",
+    "description": "Social innovation grants focused on South African youth development.",
+    "link": "https://www.dgmt.co.za/"
+  },
+  {
+    "title": "Eastern Cape Development Corporation Grants",
+    "provider": "ECDC",
+    "closing": "Rolling",
+    "description": "Business support and grant programmes for Eastern Cape entrepreneurs.",
+    "link": "https://www.ecdc.co.za/"
+  }
+]

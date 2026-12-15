@@ -1,10 +1,13 @@
 ﻿from flask import Flask, render_template, request
 import requests
 import re
+import threading
 import time
 import os
 import json
 from datetime import datetime, timedelta
+from sources import JsonFileSource, ScoutRailSource
+
 
 app = Flask(__name__)
 
@@ -23,6 +26,26 @@ SERVICE_TYPES = [
         "score": 9,
         "decision": "BID",
         "reason": "Strong fit for custom development."
+    },
+        {
+        "keywords": [
+            "contact centre", "contact center",
+            "call centre", "call center",
+            "cloud contact centre", "cloud contact center",
+            "contact centre solution", "contact center solution",
+            "contact centre services", "contact center services",
+            "telephony", "cloud telephony",
+            "ivr", "interactive voice response",
+            "voice logging", "call recording", "speech analytics",
+            "omnichannel", "multi-channel contact", "multichannel contact",
+            "bpo", "business process outsourcing",
+            "call handling", "call handling solution",
+            "customer experience centre", "customer experience center"
+        ],
+        "category": "BPO / Contact Centre",
+        "score": 8,
+        "decision": "REVIEW",
+        "reason": "BPO/contact-centre opportunity — verify telephony, CRM, cloud and SLA requirements."
     },
     {
         "keywords": ["hosting", "maintenance", "domain"],
@@ -64,39 +87,138 @@ SERVICE_TYPES = [
         "category": "Hardware / Scientific",
         "score": 0,
         "decision": "REJECT",
-        "reason": "Hardware, infrastructure, or medical equipment."
+                "reason": "Hardware, infrastructure, or medical equipment."
     }
 ]
 
-def get_api_tenders(start_date, end_date):
-    """Fetch ALL pages for a specific date range."""
-    all_tenders = []
-    page = 1
-    max_pages = 10
-    
-    while page <= max_pages:
-        url = f"https://ocds-api.etenders.gov.za/api/OCDSReleases?PageNumber={page}&PageSize=100&dateFrom={start_date}&dateTo={end_date}"
+# --- EXTERNAL OPPORTUNITY SCORING (grants / accelerators / loans) ---
+OPPORTUNITY_SCORING = {
+    "grant":       {"score": 6, "decision": "REVIEW", "category": "Grant",
+                    "reason": "Grant funding — verify eligibility and alignment."},
+    "accelerator": {"score": 7, "decision": "REVIEW", "category": "Accelerator",
+                    "reason": "Accelerator programme — verify cohort and eligibility."},
+    "loan":        {"score": 5, "decision": "REVIEW", "category": "Loan / Finance",
+                    "reason": "Loan financing — verify terms and repayment capacity."},
+}
+
+def score_external(items):
+    """Attach score/decision/category/reason to non-eTenders opportunities."""
+    out = []
+    for it in items:
+        rule = OPPORTUNITY_SCORING.get(it.get("type"), {
+            "score": 5, "decision": "REVIEW",
+            "category": it.get("type", "Opportunity").title(),
+            "reason": "",
+        })
+        it.update(rule)
+        out.append(it)
+    return out
+
+def get_external_opportunities():
+    """Run all registered external sources and score the results."""
+    sources = [
+        ScoutRailSource(),
+        JsonFileSource("grants",       "grant",       "grants.json"),
+        JsonFileSource("accelerators", "accelerator", "accelerators.json"),
+        JsonFileSource("loans",        "loan",        "loans.json"),
+    ]
+    results = []
+    for s in sources:
         try:
-            response = requests.get(url, timeout=20)
-            response.raise_for_status()
-            data = response.json()
+            results.extend(s.fetch())
+        except Exception as e:
+            print(f"⚠️ Source {s.name} failed: {e}")
+    return score_external(results)
+
+
+
+
+def _fetch_range(s, e, page_size=100, depth=0):
+    """Recursively fetch a date range, falling back to smaller pages / windows."""
+    results = []
+    page = 1
+    while True:
+        url = (
+            "https://ocds-api.etenders.gov.za/api/OCDSReleases"
+            f"?PageNumber={page}&PageSize={page_size}"
+            f"&dateFrom={s}&dateTo={e}"
+        )
+        data = _get_json(url)
+
+        if data is None:
+            # Page failed at this size.
+            if page_size > 1:
+                # Retry the whole range with a 10× smaller page size.
+                return _fetch_range(s, e, max(1, page_size // 10), depth)
+            else:
+                # PS=1: this single record is bad. Skip it and continue.
+                print(f"  ⚠️ Skipping bad record: {s}..{e} page {page}")
+                page += 1
+                continue
+
+        tenders = data.get("releases", [])
+        results.extend(tenders)
+
+        if len(tenders) < page_size:
+            break
+        page += 1
+        time.sleep(0.2)
+
+    if not results and depth < 3 and s != e:
+        # Everything failed even at PS=1 — split the date window and recurse.
+        d1 = datetime.strptime(s, "%Y-%m-%d")
+        d2 = datetime.strptime(e, "%Y-%m-%d")
+        mid = d1 + (d2 - d1) / 2
+        if mid > d1 and mid < d2:
+            left = _fetch_range(s, mid.strftime("%Y-%m-%d"), 100, depth + 1)
+            right = _fetch_range(mid.strftime("%Y-%m-%d"), e, 100, depth + 1)
+            return left + right
+    return results
+
+def _get_json(url, timeout=8):
+    try:
+        r = requests.get(url, timeout=timeout)
+        if r.status_code == 200:
+            return r.json()
+    except Exception:
+        pass
+    return None
+
+_ETENDERS_FETCH_LOCK = threading.Lock()
+def get_api_tenders(start_date, end_date):
+    """
+    Bounded fetch: tries PS=100, then PS=10, then PS=1 for a small number
+    of pages only. Never walks hundreds of single-record pages.
+    """
+    print(f"  -> Fetching {start_date} to {end_date}")
+    base = "https://ocds-api.etenders.gov.za/api/OCDSReleases"
+    results = []
+
+    for page_size, max_pages in ((100, 5), (10, 5), (1, 10)):
+        page = 1
+        while page <= max_pages:
+            url = (
+                f"{base}?PageNumber={page}&PageSize={page_size}"
+                f"&dateFrom={start_date}&dateTo={end_date}"
+            )
+            data = _get_json(url)
+            if data is None:
+                print(f"     ⚠️ PS={page_size} page {page} failed — trying smaller page size")
+                break  # move to next page_size tier
             tenders = data.get("releases", [])
-            
-            if not tenders:
-                break
-                
-            all_tenders.extend(tenders)
-            print(f"  -> Fetched page {page} ({len(tenders)} tenders)")
-            
-            if len(tenders) < 100:
+            results.extend(tenders)
+            if len(tenders) < page_size:
+                page = max_pages + 1  # done with this tier
                 break
             page += 1
-            time.sleep(1)
-        except Exception as e:
-            print(f"  ❌ Error on page {page}: {e}")
+            time.sleep(0.1)
+
+        if results:
+            # Got something at this tier — no need to fall back further
             break
-            
-    return all_tenders
+
+    print(f"     got {len(results)} tenders")
+    return results
 
 def process_tenders(tenders):
     """Apply the MSHIBE FIT scoring engine."""
@@ -133,42 +255,53 @@ def process_tenders(tenders):
             doc_link = docs[0].get("url", "") if docs else ""
 
             matches.append({
-                "score": best_match["score"],
+                "source":   "etenders",
+                "type":     "tender",
+                "score":    best_match["score"],
                 "category": best_match["category"],
                 "decision": best_match["decision"],
-                "reason": best_match["reason"],
-                "title": title,
-                "buyer": item.get("buyer", {}).get("name", "Unknown"),
-                "closing": closing_str,
+                "reason":   best_match["reason"],
+                "title":    title,
+                "buyer":    item.get("buyer", {}).get("name", "Unknown"),
+                "closing":  closing_str,
                 "days_left": days_left,
-                "desc": desc[:250] + ("..." if len(desc) > 250 else ""),
-                "link": doc_link,
+                "desc":     desc[:250] + ("..." if len(desc) > 250 else ""),
+                "link":     doc_link,
             })
 
     matches.sort(key=lambda x: x["score"], reverse=True)
     return matches
 
+
+# --- eTENDERS SOURCE STATUS (drives nav pill + ticker) ---
+ETENDERS_STATUS = {"mode": "empty", "label": "Not fetched yet", "ticker": "Awaiting first fetch"}
+
 def get_live_tenders():
-    """Fetch data with cache and pagination."""
+    """Fetch data with cache and pagination. Updates ETENDERS_STATUS."""
     cache_file = "tender_cache.json"
     today = datetime.now()
-    
+
     if os.path.exists(cache_file):
         if (today.timestamp() - os.path.getmtime(cache_file)) < 3600:
             print("⚡ Using cached data...")
+            ETENDERS_STATUS.update(
+                mode="cache",
+                label="Cache (fresh)",
+                ticker="Serving fresh cache — eTenders API not queried",
+            )
             with open(cache_file, 'r', encoding='utf-8') as f:
                 return process_tenders(json.load(f))
 
     print("📡 Fetching fresh data from National Treasury...")
     all_tenders = []
-    
+
     for month_offset in range(6):
         chunk_end = today - timedelta(days=month_offset * 30)
         chunk_start = chunk_end - timedelta(days=30)
-        
+
         start_str = chunk_start.strftime("%Y-%m-%d")
         end_str = chunk_end.strftime("%Y-%m-%d")
-        
+
         print(f"📅 Scanning {start_str} to {end_str}...")
         tenders = get_api_tenders(start_str, end_str)
         all_tenders.extend(tenders)
@@ -177,29 +310,75 @@ def get_live_tenders():
     all_tenders = list(unique_tenders.values())
     print(f"🗂️ Total unique tenders collected: {len(all_tenders)}")
 
-    if all_tenders:
-        with open(cache_file, 'w', encoding='utf-8') as f:
-            json.dump(all_tenders, f)
-            
-    return process_tenders(all_tenders)
+    # Fallback: if the API returned nothing, use the stale cache instead
+    if not all_tenders and os.path.exists(cache_file):
+        print("⚠️ API returned no data — falling back to stale cache")
+        ETENDERS_STATUS.update(
+            mode="fallback",
+            label="Cache (API down)",
+            ticker="eTenders API unreachable — serving cached tenders",
+        )
+        with open(cache_file, 'r', encoding='utf-8') as f:
+            return process_tenders(json.load(f))
 
+    if not all_tenders:
+        ETENDERS_STATUS.update(
+            mode="empty",
+            label="No data — API unreachable",
+            ticker="eTenders API unreachable — no cached data",
+        )
+        return []
+
+    ETENDERS_STATUS.update(
+        mode="live",
+        label="Live Data Connected",
+        ticker="Connected to National Treasury API",
+    )
+    with open(cache_file, 'w', encoding='utf-8') as f:
+        json.dump(all_tenders, f)
+
+    return process_tenders(all_tenders)
 @app.route("/")
 def index():
-    all_matches = get_live_tenders()
+    tender_matches = get_live_tenders()
+    external_matches = get_external_opportunities()
+
+    all_matches = tender_matches + external_matches
+    all_matches.sort(key=lambda x: x.get("score", 0), reverse=True)
+
     query = request.args.get("q", "").lower().strip()
-    
     if query:
-        all_matches = [m for m in all_matches if query in m["title"].lower() or query in m["buyer"].lower() or query in m["desc"].lower()]
+        all_matches = [
+            m for m in all_matches
+            if query in m.get("title", "").lower()
+            or query in m.get("buyer", "").lower()
+            or query in m.get("desc", "").lower()
+        ]
 
     stats = {
-        "total": len(all_matches),
-        "priority_a": sum(1 for m in all_matches if m["score"] >= 9),
-        "priority_b": sum(1 for m in all_matches if 5 <= m["score"] < 9),
+        "total":        len(all_matches),
+        "priority_a":   sum(1 for m in all_matches if m.get("score", 0) >= 9),
+        "priority_b":   sum(1 for m in all_matches if 5 <= m.get("score", 0) < 9),
+        "grants":       sum(1 for m in all_matches if m.get("type") == "grant"),
+        "accelerators": sum(1 for m in all_matches if m.get("type") == "accelerator"),
+        "loans":        sum(1 for m in all_matches if m.get("type") == "loan"),
+        "bpo":          sum(1 for m in all_matches if m.get("category") == "BPO / Contact Centre"),
     }
 
-    debug_info = f"Scanned last 6 months. Found {len(all_matches)} relevant matches."
+    debug_info = (
+        f"eTenders: {len(tender_matches)} · "
+        f"External: {len(external_matches)} · "
+        f"Shown after filter: {len(all_matches)}"
+    )
 
-    return render_template('index.html', tenders=all_matches, stats=stats, query=query, debug_info=debug_info)
+    return render_template(
+        "index.html",
+        tenders=all_matches,
+        stats=stats,
+        query=query,
+        debug_info=debug_info,
+        source_status=ETENDERS_STATUS,
+    )
 
 if __name__ == "__main__":
     import os

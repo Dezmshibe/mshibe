@@ -1,0 +1,86 @@
+[
+  {
+    "title": "Grindstone Accelerator Programme",
+    "provider": "Grindstone / Knife Capital",
+    "closing": "Rolling",
+    "description": "Structured accelerator for high-growth South African tech companies.",
+    "link": "https://www.grindstone.co.za/"
+  },
+  {
+    "title": "AlphaCode Incubate",
+    "provider": "RMB / AlphaCode",
+    "closing": "Rolling",
+    "description": "Fintech-focused incubator with seed funding and mentorship.",
+    "link": "https://alphacode.club/"
+  },
+  {
+    "title": "Google for Startups Accelerator Africa",
+    "provider": "Google",
+    "closing": "Rolling",
+    "description": "Three-month equity-free accelerator for African tech startups.",
+    "link": "https://startup.google.com/accelerator/africa/"
+  },
+  {
+    "title": "Startupbootcamp AfriTech",
+    "provider": "SBC AfriTech",
+    "closing": "Rolling",
+    "description": "Seed-stage accelerator for African tech startups.",
+    "link": "https://www.startupbootcamp.org/accelerator/afritech/"
+  },
+  {
+    "title": "MEST Africa Training Programme",
+    "provider": "MEST Africa",
+    "closing": "Rolling",
+    "description": "Entrepreneurship training and seed funding for African founders.",
+    "link": "https://meltwater.org/"
+  },
+  {
+    "title": "Launch Lab (Stellenbosch)",
+    "provider": "Launch Lab",
+    "closing": "Rolling",
+    "description": "Incubation and acceleration for early-stage South African startups.",
+    "link": "https://www.launchlab.co.za/"
+  },
+  {
+    "title": "22 On Sloane Startup Programme",
+    "provider": "22 On Sloane",
+    "closing": "Rolling",
+    "description": "Pan-African startup campus offering incubation and access to markets.",
+    "link": "https://22onsloane.co/"
+  },
+  {
+    "title": "UCT Solution Space Venture Incubation",
+    "provider": "UCT GSB Solution Space",
+    "closing": "Rolling",
+    "description": "Incubation and venture acceleration for early-stage founders.",
+    "link": "https://www.gsb.uct.ac.za/solutionspace"
+  },
+  {
+    "title": "Microsoft for Startups",
+    "provider": "Microsoft",
+    "closing": "Rolling",
+    "description": "Azure credits, technical support and go-to-market for startups.",
+    "link": "https://www.microsoft.com/en-za/startups"
+  },
+  {
+    "title": "Jozi Hub Digital Accelerator",
+    "provider": "Jozi Hub",
+    "closing": "Rolling",
+    "description": "Digital skills, incubation and startup support in Johannesburg.",
+    "link": "https://jozihub.org/"
+  },
+  {
+    "title": "Standard Bank Incubator",
+    "provider": "Standard Bank",
+    "closing": "Rolling",
+    "description": "Incubation for fintech and financial services startups.",
+    "link": "https://www.standardbank.co.za/"
+  },
+  {
+    "title": "Awf African Women in Fintech",
+    "provider": "African Women in Fintech",
+    "closing": "Rolling",
+    "description": "Accelerator for women-led fintech startups across Africa.",
+    "link": "https://awfafrica.org/"
+  }
+]
