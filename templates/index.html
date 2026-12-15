@@ -73,77 +73,8 @@
       <p class="subtitle">Tenders, grants, accelerators and loans matched to MSHIBE's capabilities.</p>
     </header>
 
-    <!-- MSHIBE GROUP Bid Readiness -->
-    <section class="readiness-panel">
-      <div class="readiness-header">
-        <h2>Bid Readiness Checklist</h2>
-        <p>Complete these requirements to unlock bidding on government tenders.</p>
-      </div>
-      <div class="readiness-grid">
-        <div class="readiness-item">
-          <div class="readiness-icon">1</div>
-          <div class="readiness-content">
-            <h3>CSD Registration</h3>
-            <p>National Treasury Central Supplier Database</p>
-            <label class="toggle">
-              <input type="checkbox" id="check-csd" onchange="saveReadiness()">
-              <span class="slider"></span>
-              <span class="toggle-label">Completed</span>
-            </label>
-          </div>
-        </div>
-        
-        <div class="readiness-item">
-          <div class="readiness-icon">2</div>
-          <div class="readiness-content">
-            <h3>SARS Tax Compliance</h3>
-            <p>Tax Compliance Status (TCS) PIN</p>
-            <label class="toggle">
-              <input type="checkbox" id="check-sars" onchange="saveReadiness()">
-              <span class="slider"></span>
-              <span class="toggle-label">Completed</span>
-            </label>
-          </div>
-        </div>
 
-        <div class="readiness-item">
-          <div class="readiness-icon">3</div>
-          <div class="readiness-content">
-            <h3>B-BBEE Certificate</h3>
-            <p>Affidavit for EME / QSE</p>
-            <label class="toggle">
-              <input type="checkbox" id="check-bbbee" onchange="saveReadiness()">
-              <span class="slider"></span>
-              <span class="toggle-label">Completed</span>
-            </label>
-          </div>
-        </div>
-      </div>
-            <div id="readiness-warning" class="readiness-warning">
-        {{ icon('alert') }} You cannot submit bids until all 3 are completed.
-      </div>
-    </section>
-
-    <!-- Stats Grid -->
-        <!-- Stats Grid -->
-    <section class="stats-grid">
-      <div class="stat-card">
-        <span class="stat-label">Total Opportunities</span>
-        <span class="stat-value">{{ stats.total }}</span>
-        <span class="stat-desc">Tenders, grants, loans & more</span>
-      </div>
-      <div class="stat-card border-green">
-        <span class="stat-label">Priority A</span>
-        <span class="stat-value text-green">{{ stats.priority_a }}</span>
-        <span class="stat-desc">Score 8+ | Perfect match</span>
-      </div>
-      <div class="stat-card border-amber">
-        <span class="stat-label">Priority B</span>
-        <span class="stat-value text-amber">{{ stats.priority_b }}</span>
-        <span class="stat-desc">Score 5–7 | Good fit</span>
-      </div>
-    </section>
-
+    
     <!-- Category Breakdown -->
     <section class="stats-grid stats-grid--categories">
       <div class="stat-card stat-card--sm border-indigo">
@@ -245,41 +176,6 @@
     
   </main>
 
-  <!-- JavaScript Logic -->
-  <script>
-    // 1. Readiness Tracker
-    function saveReadiness() {
-      const csd = document.getElementById('check-csd').checked;
-      const sars = document.getElementById('check-sars').checked;
-      const bbbee = document.getElementById('check-bbbee').checked;
-      
-      localStorage.setItem('mshibe_csd', csd);
-      localStorage.setItem('mshibe_sars', sars);
-      localStorage.setItem('mshibe_bbbee', bbbee);
-      
-      updateWarning(csd, sars, bbbee);
-    }
-
-    function updateWarning(csd, sars, bbbee) {
-      const warning = document.getElementById('readiness-warning');
-      if (csd && sars && bbbee) {
-        warning.style.display = 'none';
-      } else {
-        warning.style.display = 'block';
-      }
-    }
-
-    window.addEventListener('DOMContentLoaded', () => {
-      const csd = localStorage.getItem('mshibe_csd') === 'true';
-      const sars = localStorage.getItem('mshibe_sars') === 'true';
-      const bbbee = localStorage.getItem('mshibe_bbbee') === 'true';
-      
-      document.getElementById('check-csd').checked = csd;
-      document.getElementById('check-sars').checked = sars;
-      document.getElementById('check-bbbee').checked = bbbee;
-      
-      updateWarning(csd, sars, bbbee);
-    });
 
     // 2. Loading Radar Animation
     function showLoading() {
