@@ -342,19 +342,66 @@ def get_live_tenders():
 def index():
     tender_matches = get_live_tenders()
     external_matches = get_external_opportunities()
-
-    all_matches = tender_matches + external_matches
-    all_matches.sort(key=lambda x: x.get("score", 0), reverse=True)
+    full_matches = tender_matches + external_matches
 
     query = request.args.get("q", "").lower().strip()
+    type_filter = (request.args.get("type", "all") or "all").lower().strip()
+    closing_filter = (request.args.get("closing", "all") or "all").lower().strip()
+    sort = (request.args.get("sort", "score") or "score").lower().strip()
+
+    # 1. Search (q)
+    search_matches = full_matches
     if query:
-        all_matches = [
-            m for m in all_matches
+        search_matches = [
+            m for m in full_matches
             if query in m.get("title", "").lower()
             or query in m.get("buyer", "").lower()
             or query in m.get("desc", "").lower()
         ]
 
+    # 2. Closing-window filter (applied before facet counts so pill counts
+    #    reflect "what's available under the current search + closing window")
+    closing_base = search_matches
+    if closing_filter in ("7", "30"):
+        limit = int(closing_filter)
+        closing_base = [
+            m for m in closing_base
+            if m.get("days_left") is not None and m["days_left"] <= limit
+        ]
+
+    # 3. Facet counts for the type pills (search + closing aware, type-agnostic)
+    type_counts = {
+        "all":         len(closing_base),
+        "tender":      sum(1 for m in closing_base if m.get("type") == "tender"
+                           and m.get("category") != "BPO / Contact Centre"),
+        "grant":       sum(1 for m in closing_base if m.get("type") == "grant"),
+        "accelerator": sum(1 for m in closing_base if m.get("type") == "accelerator"),
+        "loan":        sum(1 for m in closing_base if m.get("type") == "loan"),
+        "bpo":         sum(1 for m in closing_base if m.get("category") == "BPO / Contact Centre"),
+    }
+
+    # 4. Type filter
+    all_matches = closing_base
+    if type_filter == "bpo":
+        all_matches = [m for m in all_matches if m.get("category") == "BPO / Contact Centre"]
+    elif type_filter == "tender":
+        all_matches = [m for m in all_matches if m.get("type") == "tender"
+                       and m.get("category") != "BPO / Contact Centre"]
+    elif type_filter != "all":
+        all_matches = [m for m in all_matches if m.get("type") == type_filter]
+
+    # 5. Sort
+    if sort == "closing":
+        all_matches.sort(key=lambda x: (
+            x.get("days_left") is None,
+            x.get("days_left") if x.get("days_left") is not None else 10**9,
+        ))
+    elif sort == "title":
+        all_matches.sort(key=lambda x: x.get("title", "").lower())
+    else:
+        all_matches.sort(key=lambda x: x.get("score", 0), reverse=True)
+
+    # 6. Stats (reflect the current filtered view)
     stats = {
         "total":        len(all_matches),
         "priority_a":   sum(1 for m in all_matches if m.get("score", 0) >= 9),
@@ -365,17 +412,32 @@ def index():
         "bpo":          sum(1 for m in all_matches if m.get("category") == "BPO / Contact Centre"),
     }
 
+    showing = len(all_matches)
+    total_available = len(full_matches)
+    count_line = (
+        f"{showing} opportunities"
+        if showing == total_available
+        else f"Showing {showing} of {total_available}"
+    )
+
     debug_info = (
         f"eTenders: {len(tender_matches)} · "
         f"External: {len(external_matches)} · "
-        f"Shown after filter: {len(all_matches)}"
+        f"{count_line}"
     )
+
+    filters_active = bool(query) or type_filter != "all" or closing_filter != "all"
 
     return render_template(
         "index.html",
         tenders=all_matches,
         stats=stats,
         query=query,
+        type_filter=type_filter,
+        closing_filter=closing_filter,
+        sort=sort,
+        type_counts=type_counts,
+        filters_active=filters_active,
         debug_info=debug_info,
         source_status=ETENDERS_STATUS,
     )
