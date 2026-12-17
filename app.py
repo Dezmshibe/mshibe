@@ -276,68 +276,110 @@ def process_tenders(tenders):
 # --- eTENDERS SOURCE STATUS (drives nav pill + ticker) ---
 ETENDERS_STATUS = {"mode": "empty", "label": "Not fetched yet", "ticker": "Awaiting first fetch"}
 
+_refresh_lock = threading.Lock()
+_refresh_in_progress = False
+
+
+def _scan_etenders():
+    """Blocking scan of MONTHS_BACK months. Returns unique raw tenders."""
+    today = datetime.now()
+    all_tenders = []
+    for month_offset in range(MONTHS_BACK):
+        chunk_end = today - timedelta(days=month_offset * 30)
+        chunk_start = chunk_end - timedelta(days=30)
+        start_str = chunk_start.strftime("%Y-%m-%d")
+        end_str = chunk_end.strftime("%Y-%m-%d")
+        print(f"📅 Scanning {start_str} to {end_str}...")
+        tenders = get_api_tenders(start_str, end_str)
+        all_tenders.extend(tenders)
+    unique_tenders = {t.get('id'): t for t in all_tenders if t.get('id')}
+    return list(unique_tenders.values())
+
+
+def _refresh_cache_async(cache_file):
+    global _refresh_in_progress
+    try:
+        print("📡 Background refresh from National Treasury...")
+        all_tenders = _scan_etenders()
+        print(f"🗂️ Total unique tenders collected: {len(all_tenders)}")
+        if all_tenders:
+            tmp = cache_file + ".tmp"
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(all_tenders, f)
+            os.replace(tmp, cache_file)  # atomic swap
+            ETENDERS_STATUS.update(
+                mode="live",
+                label="Live Data Connected",
+                ticker="Connected to National Treasury API",
+            )
+        else:
+            ETENDERS_STATUS.update(
+                mode="fallback",
+                label="Cache (API down)",
+                ticker="eTenders API unreachable — serving cached tenders",
+            )
+    except Exception as e:
+        print(f"⚠️ Background refresh failed: {e}")
+    finally:
+        with _refresh_lock:
+            _refresh_in_progress = False
+
+
 def get_live_tenders():
-    """Fetch data with cache and pagination. Updates ETENDERS_STATUS."""
+    """Serve cache instantly; refresh eTenders in background when stale."""
+    global _refresh_in_progress
     cache_file = "tender_cache.json"
     today = datetime.now()
 
     if os.path.exists(cache_file):
-        if (today.timestamp() - os.path.getmtime(cache_file)) < 3600:
-            print("⚡ Using cached data...")
+        age = today.timestamp() - os.path.getmtime(cache_file)
+
+        if age >= 3600:
+            # Stale → kick off background refresh, serve stale NOW
+            with _refresh_lock:
+                if not _refresh_in_progress:
+                    _refresh_in_progress = True
+                    threading.Thread(
+                        target=_refresh_cache_async,
+                        args=(cache_file,),
+                        daemon=True,
+                    ).start()
+            ETENDERS_STATUS.update(
+                mode="cache",
+                label="Cache (refreshing…)",
+                ticker="Refreshing eTenders data in background",
+            )
+        else:
             ETENDERS_STATUS.update(
                 mode="cache",
                 label="Cache (fresh)",
                 ticker="Serving fresh cache — eTenders API not queried",
             )
-            with open(cache_file, 'r', encoding='utf-8') as f:
-                return process_tenders(json.load(f))
 
-    print("📡 Fetching fresh data from National Treasury...")
-    all_tenders = []
-
-    for month_offset in range(6):
-        chunk_end = today - timedelta(days=month_offset * 30)
-        chunk_start = chunk_end - timedelta(days=30)
-
-        start_str = chunk_start.strftime("%Y-%m-%d")
-        end_str = chunk_end.strftime("%Y-%m-%d")
-
-        print(f"📅 Scanning {start_str} to {end_str}...")
-        tenders = get_api_tenders(start_str, end_str)
-        all_tenders.extend(tenders)
-
-    unique_tenders = {t.get('id'): t for t in all_tenders if t.get('id')}
-    all_tenders = list(unique_tenders.values())
-    print(f"🗂️ Total unique tenders collected: {len(all_tenders)}")
-
-    # Fallback: if the API returned nothing, use the stale cache instead
-    if not all_tenders and os.path.exists(cache_file):
-        print("⚠️ API returned no data — falling back to stale cache")
-        ETENDERS_STATUS.update(
-            mode="fallback",
-            label="Cache (API down)",
-            ticker="eTenders API unreachable — serving cached tenders",
-        )
         with open(cache_file, 'r', encoding='utf-8') as f:
             return process_tenders(json.load(f))
 
-    if not all_tenders:
+    # No cache (first ever run) — one blocking scan, unavoidable
+    print("📡 No cache yet — initial fetch from National Treasury...")
+    all_tenders = _scan_etenders()
+    print(f"🗂️ Total unique tenders collected: {len(all_tenders)}")
+
+    if all_tenders:
+        with open(cache_file, 'w', encoding='utf-8') as f:
+            json.dump(all_tenders, f)
         ETENDERS_STATUS.update(
-            mode="empty",
-            label="No data — API unreachable",
-            ticker="eTenders API unreachable — no cached data",
+            mode="live",
+            label="Live Data Connected",
+            ticker="Connected to National Treasury API",
         )
-        return []
+        return process_tenders(all_tenders)
 
     ETENDERS_STATUS.update(
-        mode="live",
-        label="Live Data Connected",
-        ticker="Connected to National Treasury API",
+        mode="empty",
+        label="No data — API unreachable",
+        ticker="eTenders API unreachable — no cached data",
     )
-    with open(cache_file, 'w', encoding='utf-8') as f:
-        json.dump(all_tenders, f)
-
-    return process_tenders(all_tenders)
+    return []
 @app.route("/")
 def index():
     tender_matches = get_live_tenders()
@@ -441,7 +483,7 @@ def index():
         debug_info=debug_info,
         source_status=ETENDERS_STATUS,
     )
-
+MONTHS_BACK = 3  # was 6 — halves cold-scan time; older tenders are expired anyway
 if __name__ == "__main__":
     import os
     port = int(os.environ.get("PORT", 5000))

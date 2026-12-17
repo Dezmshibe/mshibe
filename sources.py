@@ -109,77 +109,38 @@ class JsonFileSource(Source):
 # ScoutRail live source (grants / accelerators / RFPs, market: za)
 # ---------------------------------------------------------------------------
 SCOUTRAIL_URL = "https://scoutrail.io/api/agent/v1/scout"
-SCOUTRAIL_KEY = os.environ.get("SCOUTRAIL_API_KEY", "")
+SCOUTRAIL_CACHE_FILE = "scoutrail_cache.json"
+SCOUTRAIL_CACHE_TTL = 6 * 3600  # 6 hours
 
-BUSINESS_DESCRIPTION = (
-    "MSHIBE GROUP provides website development, CMS, hosting, "
-    "web applications, BPO/contact centre solutions and digital platforms in South Africa."
-)
 
 class ScoutRailSource(Source):
-    """
-    Live tenders / grants / RFPs / buyers from ScoutRail, market: za.
-    Docs: https://scoutrail.io/developers
-    Auth: Authorization: Bearer scoutrail_sk_...  (no key = 2-result sample)
-    """
-
     name = "scoutrail"
     type = "mixed"
-    URL = "https://scoutrail.io/api/agent/v1/scout"
+    URL = SCOUTRAIL_URL
 
-    # ScoutRail classification -> our type vocabulary
     _TYPE_MAP = {
         "grant": "grant",
         "accelerator": "accelerator",
         "loan": "loan",
         "finance": "loan",
-        "tender": None,   # tenders already come from eTenders — skip to avoid duplicates
+        "tender": None,  # tenders come from eTenders — skip
     }
 
-    def fetch(self, start_date=None, end_date=None):
-        payload = {"business": BUSINESS_DESCRIPTION, "markets": ["za"]}
-        headers = {"Content-Type": "application/json"}
-
-        key = (os.environ.get("SCOUTRAIL_API_KEY") or "").strip()
-        if key:
-            headers["Authorization"] = f"Bearer {key}"
-        else:
-            print("⚠️ ScoutRail: no SCOUTRAIL_API_KEY — anonymous 2-result sample")
-
-        try:
-            r = requests.post(self.URL, json=payload, headers=headers, timeout=30)
-            r.raise_for_status()
-            data = r.json()
-        except Exception as e:
-            print(f"⚠️ ScoutRail fetch failed: {e}")
-            return []
-
-        counts = data.get("counts") or {}
-        print(
-            f"🛰️ ScoutRail: shown={counts.get('shown')} "
-            f"total={counts.get('total')} lockedBriefs={counts.get('lockedBriefs')}"
-        )
-
+    def _parse(self, data):
         today = datetime.now().date()
         out = []
-
         for group in data.get("groups") or []:
             for item in group.get("items") or []:
                 raw_cls = (item.get("classification") or "").strip().lower()
-                opp_type = self._TYPE_MAP.get(raw_cls, "grant")
-
-                # Skip eTenders-style tenders — eTenders already covers those
                 if raw_cls == "tender":
                     continue
+                opp_type = self._TYPE_MAP.get(raw_cls, "grant")
 
                 deadline = item.get("deadline")
                 closing_raw = ""
                 if isinstance(deadline, dict):
                     closing_raw = (
-                        deadline.get("date")
-                        or deadline.get("iso")
-                        or deadline.get("value")
-                        or ""
+                        deadline.get("date") or deadline.get("iso") or deadline.get("value") or ""
                     )
                 elif isinstance(deadline, str):
                     closing_raw = deadline
@@ -197,5 +158,56 @@ class ScoutRailSource(Source):
                     "link":      ((item.get("links") or {}).get("original")) or "",
                     "raw":       item,
                 })
-
         return out
+
+    def fetch(self, start_date=None, end_date=None):
+        # 1) Cache hit — return immediately, no network
+        if os.path.exists(SCOUTRAIL_CACHE_FILE):
+            age = datetime.now().timestamp() - os.path.getmtime(SCOUTRAIL_CACHE_FILE)
+            if age < SCOUTRAIL_CACHE_TTL:
+                print("⚡ ScoutRail: using cached response")
+                try:
+                    with open(SCOUTRAIL_CACHE_FILE, "r", encoding="utf-8") as f:
+                        return self._parse(json.load(f))
+                except Exception:
+                    pass  # corrupt cache → fall through to live fetch
+
+        # 2) Live fetch
+        payload = {"business": BUSINESS_DESCRIPTION, "markets": ["za"]}
+        headers = {"Content-Type": "application/json"}
+
+        key = (os.environ.get("SCOUTRAIL_API_KEY") or "").strip()
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+        else:
+            print("⚠️ ScoutRail: no SCOUTRAIL_API_KEY — anonymous 2-result sample")
+
+        try:
+            r = requests.post(self.URL, json=payload, headers=headers, timeout=15)
+            r.raise_for_status()
+            data = r.json()
+        except Exception as e:
+            print(f"⚠️ ScoutRail fetch failed: {e}")
+            # fall back to stale cache if present
+            if os.path.exists(SCOUTRAIL_CACHE_FILE):
+                print("⚠️ ScoutRail: using stale cache after failed fetch")
+                try:
+                    with open(SCOUTRAIL_CACHE_FILE, "r", encoding="utf-8") as f:
+                        return self._parse(json.load(f))
+                except Exception:
+                    pass
+            return []
+
+        counts = data.get("counts") or {}
+        print(
+            f"🛰️ ScoutRail: shown={counts.get('shown')} "
+            f"total={counts.get('total')} lockedBriefs={counts.get('lockedBriefs')}"
+        )
+
+        try:
+            with open(SCOUTRAIL_CACHE_FILE, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+        except Exception:
+            pass
+
+        return self._parse(data)

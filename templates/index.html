@@ -36,6 +36,122 @@
     <title>MSHIBE GROUP | Opportunity Dashboard</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    /* Filter panel */
+    .filter-panel {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      margin-bottom: 24px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .search-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .search-row input[type="text"] {
+      flex: 1;
+      padding: 12px 16px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 0.95rem;
+      font-family: inherit;
+    }
+    .search-row input[type="text"]:focus {
+      outline: none;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.1);
+    }
+    .search-row button {
+      padding: 12px 22px;
+      background: var(--primary);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      font-weight: 600;
+      font-size: 0.95rem;
+      cursor: pointer;
+    }
+    .search-row button:hover { background: var(--primary-hover); }
+
+    .filter-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .filter-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .filter-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 13px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-body);
+      color: var(--text-muted);
+      font-size: 0.84rem;
+      font-weight: 600;
+      text-decoration: none;
+      transition: all .15s;
+    }
+    .filter-tab:hover {
+      border-color: var(--primary);
+      color: var(--primary);
+    }
+    .filter-tab.is-active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+    .filter-tab .count {
+      font-weight: 500;
+      opacity: .8;
+    }
+
+    .filter-selects {
+      display: flex;
+      gap: 8px;
+    }
+    .filter-selects select {
+      padding: 8px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg-card);
+      color: var(--text-main);
+      font-family: inherit;
+      font-size: 0.86rem;
+      cursor: pointer;
+    }
+    .filter-selects select:focus {
+      outline: none;
+      border-color: var(--primary);
+    }
+
+    .filter-meta {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      border-top: 1px solid var(--border);
+      padding-top: 10px;
+    }
+
+    @media (max-width: 768px) {
+      .search-row { flex-direction: column; align-items: stretch; }
+      .filter-row { flex-direction: column; align-items: stretch; }
+      .filter-selects { flex-direction: column; }
+      .filter-selects select { width: 100%; }
+    }
+  </style>
 </head>
 <body>
 
@@ -67,57 +183,64 @@
 
   <main class="container">
     
-        <!-- Page Header -->
-    <header class="header">
-      <h1>Opportunity Dashboard</h1>
-      <p class="subtitle">Tenders, grants, accelerators and loans matched to MSHIBE's capabilities.</p>
-    </header>
-
+    
 
     
-    <!-- Category Breakdown -->
-    <section class="stats-grid stats-grid--categories">
-      <div class="stat-card stat-card--sm border-indigo">
-        <span class="stat-label">BPO</span>
-        <span class="stat-value text-indigo">{{ stats.bpo }}</span>
-        <span class="stat-desc">Contact centre tenders</span>
-      </div>
-      <div class="stat-card stat-card--sm border-purple">
-        <span class="stat-label">Accelerators</span>
-        <span class="stat-value text-purple">{{ stats.accelerators }}</span>
-        <span class="stat-desc">Programmes open</span>
-      </div>
-      <div class="stat-card stat-card--sm border-green">
-        <span class="stat-label">Grants</span>
-        <span class="stat-value text-green">{{ stats.grants }}</span>
-        <span class="stat-desc">Funding opportunities</span>
-      </div>
-      <div class="stat-card stat-card--sm border-amber">
-        <span class="stat-label">Loans</span>
-        <span class="stat-value text-amber">{{ stats.loans }}</span>
-        <span class="stat-desc">Finance options</span>
-      </div>
-    </section>
+    
 
-    <!-- Search & Filter Bar -->
-    <div class="toolbar">
-      <form class="search-form" method="get" onsubmit="event.preventDefault(); triggerSearch(this);">
-        <input type="text" name="q" value="{{ query }}" placeholder="Search by title, buyer, or description..." />
+      
+    <!-- Filter Panel -->
+    <section class="filter-panel">
+      <form class="search-row" method="get">
+        <input type="text" name="q" value="{{ query }}" placeholder="Search opportunities by title, buyer or description..." />
+        <input type="hidden" name="type" value="{{ type_filter }}" />
+        <input type="hidden" name="sort" value="{{ sort }}" />
+        <input type="hidden" name="closing" value="{{ closing_filter }}" />
         <button type="submit">Search</button>
+        {% if filters_active %}<a href="/" class="btn-clear">Reset</a>{% endif %}
       </form>
-      
-      {% if query %}<a href="/" class="btn-clear">Clear</a>{% endif %}
-      
-      <div class="debug-pill">
-        <strong>System:</strong> {{ debug_info }}
+
+      <div class="filter-row">
+        <div class="filter-tabs">
+          {% for key, label in [('all', 'All'), ('tender', 'Tenders'), ('grant', 'Grants'), ('accelerator', 'Accelerators'), ('loan', 'Loans'), ('bpo', 'BPO')] %}
+            {% set qs = [] %}
+            {% if query %}{% set _ = qs.append('q=' ~ query|urlencode) %}{% endif %}
+            {% if key != 'all' %}{% set _ = qs.append('type=' ~ key) %}{% endif %}
+            {% if sort != 'score' %}{% set _ = qs.append('sort=' ~ sort) %}{% endif %}
+            {% if closing_filter != 'all' %}{% set _ = qs.append('closing=' ~ closing_filter) %}{% endif %}
+            <a href="/{% if qs %}?{{ qs|join('&') }}{% endif %}"
+               class="filter-tab {% if type_filter == key %}is-active{% endif %}">
+              {{ label }} <span class="count">{{ type_counts[key] }}</span>
+            </a>
+          {% endfor %}
+        </div>
+
+        <form class="filter-selects" method="get">
+          <input type="hidden" name="q" value="{{ query }}" />
+          <input type="hidden" name="type" value="{{ type_filter }}" />
+          <select name="sort" onchange="this.form.submit()" aria-label="Sort">
+            <option value="score" {% if sort == 'score' %}selected{% endif %}>Highest score</option>
+            <option value="closing" {% if sort == 'closing' %}selected{% endif %}>Closing soonest</option>
+            <option value="title" {% if sort == 'title' %}selected{% endif %}>Title A–Z</option>
+          </select>
+          <select name="closing" onchange="this.form.submit()" aria-label="Closing window">
+            <option value="all" {% if closing_filter == 'all' %}selected{% endif %}>Any deadline</option>
+            <option value="30" {% if closing_filter == '30' %}selected{% endif %}>Next 30 days</option>
+            <option value="7" {% if closing_filter == '7' %}selected{% endif %}>Next 7 days</option>
+          </select>
+        </form>
       </div>
-    </div>
+
+      <div class="filter-meta">{{ debug_info }}</div>
+    </section>
+   
 
     <!-- Tender List -->
-    {% if not tenders %}
+       {% if not tenders %}
       <div class="empty-state">
-               <h3>No matching opportunities found</h3>
-        <p>Try adjusting your search criteria or check back later.</p>
+        <h3>No matching opportunities found</h3>
+        <p>Try adjusting your search or clearing the filters.</p>
+        {% if filters_active %}<a href="/" class="btn-clear">Clear all filters</a>{% endif %}
       </div>
     {% else %}
       <div class="tender-grid">
@@ -175,41 +298,6 @@
     {% endif %}
     
   </main>
-
-
-    // 2. Loading Radar Animation
-    function showLoading() {
-      const overlay = document.getElementById('scanning-overlay');
-      overlay.style.display = 'flex';
-      
-            const statuses = [
-        "Establishing secure connection...",
-        "Requesting OCDS Release data...",
-        "Loading grants, accelerators & loans...",
-        "Scoring web & BPO matches...",
-        "Rendering dashboard..."
-      ];
-      
-      let i = 0;
-      const statusEl = document.getElementById('scanning-status');
-      
-      const interval = setInterval(() => {
-        if (i < statuses.length) {
-          statusEl.innerText = statuses[i];
-          i++;
-        } else {
-          clearInterval(interval);
-        }
-      }, 800); 
-    }
-
-    // 3. The Search Delay (This makes the radar visible!)
-    function triggerSearch(form) {
-      showLoading();
-      setTimeout(() => {
-        form.submit();
-      }, 3000); // Wait 3 seconds before actually searching
-    }
   </script>
 </body>
 </html>
