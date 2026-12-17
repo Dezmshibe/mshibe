@@ -484,6 +484,9 @@ def index():
         source_status=ETENDERS_STATUS,
     )
 MONTHS_BACK = 3  # was 6 — halves cold-scan time; older tenders are expired anyway
+@app.route("/favicon.ico")
+def favicon():
+    return app.send_static_file("favicon.ico")
 if __name__ == "__main__":
     import os
     port = int(os.environ.get("PORT", 5000))
