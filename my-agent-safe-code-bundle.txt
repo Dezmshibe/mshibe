@@ -1,0 +1,2086 @@
+﻿===== RANKLINK / CODE SENTINEL SAFE CODE BUNDLE =====
+
+
+===== FILE: agent.py =====
+from flask import Flask, render_template, request
+import requests
+import re
+import time
+from datetime import datetime, timedelta
+
+app = Flask(__name__)
+
+# --- SCORING RULES ---
+PRIORITY_A = ["website", "cms", "wordpress", "web development", "web design", "web", "hosting", "domain", "content update"]
+PRIORITY_B = ["portal", "web application", "booking system", "digital form", "database", "platform", "custom software"]
+
+# Aggressive blacklist to stop hardware, science, and medical false positives
+BLACKLIST = [
+    "hardware", "appliance", "storage", "sap", "surveillance", "gis", "firewall", 
+    "network infrastructure", "erp", "chromatography", "laboratory", "medical", 
+    "equipment", "reagent", "chemical", "clinical", "diagnostic", "pharmaceutical",
+    "instrument", "analytical", "vaccine", "scientific", "hplc", "hpic"
+]
+
+def get_live_tenders():
+    """Fetch live data in 30-day chunks to prevent server timeouts."""
+    today = datetime.now()
+    all_tenders = []
+    
+    # We will fetch data for the last 7 months (approx 210 days), one month at a time
+    for month_offset in range(7):
+        # Calculate the start and end dates for this specific month
+        chunk_end = today - timedelta(days=month_offset * 30)
+        chunk_start = chunk_end - timedelta(days=30)
+        
+        start_str = chunk_start.strftime("%Y-%m-%d")
+        end_str = chunk_end.strftime("%Y-%m-%d")
+        
+        page = 1
+        while True:
+            url = f"https://ocds-api.etenders.gov.za/api/OCDSReleases?PageNumber={page}&PageSize=100&dateFrom={start_str}&dateTo={end_str}"
+            
+            try:
+                response = requests.get(url, timeout=30)
+                response.raise_for_status()
+                data = response.json()
+            except Exception as e:
+                print(f"⚠️ Failed to fetch {start_str} to {end_str}: {e}")
+                break
+                
+            tenders = data.get("releases", [])
+            if not tenders:
+                break
+                
+            all_tenders.extend(tenders)
+            print(f"✅ {start_str} to {end_str}: Found {len(tenders)} tenders (Total: {len(all_tenders)})")
+            
+            if len(tenders) < 100:
+                break
+            page += 1
+            
+    print(f"🔍 Scanning {len(all_tenders)} total tenders...")
+    matches = []
+
+    for item in all_tenders:
+        tender = item.get("tender", {})
+        title = tender.get("title", "")
+        desc = tender.get("description", "") or ""
+        search_text = (title + " " + desc).lower()
+
+        if any(re.search(r"\b" + re.escape(bad) + r"\b", search_text) for bad in BLACKLIST):
+            continue
+
+        score = 0
+        matched_terms = []
+        
+        for term in PRIORITY_A:
+            if re.search(r"\b" + re.escape(term) + r"\b", search_text):
+                score += 8
+                matched_terms.append(term.upper())
+
+        for term in PRIORITY_B:
+            if re.search(r"\b" + re.escape(term) + r"\b", search_text):
+                if term in ["platform", "portal"]:
+                    context_words = ["software", "web", "digital", "data", "cloud", "online", "app", "application"]
+                    if any(re.search(r"\b" + re.escape(ctx) + r"\b", search_text) for ctx in context_words):
+                        score += 5
+                        matched_terms.append(term.title() + " (Software)")
+                else:
+                    score += 5
+                    matched_terms.append(term.title())
+
+        if score >= 5:
+            closing = tender.get("tenderPeriod", {}).get("endDate", "")
+            try:
+                closing_dt = datetime.strptime(closing[:10], "%Y-%m-%d")
+                if closing_dt.date() < today.date():
+                    continue 
+                closing_str = closing_dt.strftime("%d %b %Y")
+                days_left = (closing_dt.date() - today.date()).days
+            except Exception:
+                closing_str = "Unknown"
+                days_left = None
+
+            docs = tender.get("documents", [])
+            doc_link = docs[0].get("url", "") if docs else ""
+
+            matches.append({
+                "score": min(score, 10),
+                "title": title,
+                "buyer": item.get("buyer", {}).get("name", "Unknown"),
+                "closing": closing_str,
+                "days_left": days_left,
+                "matched_terms": ", ".join(sorted(set(matched_terms))),
+                "desc": desc[:250] + ("..." if len(desc) > 250 else ""),
+                "link": doc_link,
+            })
+
+    matches.sort(key=lambda x: x["score"], reverse=True)
+    return matches
+
+@app.route("/")
+def index():
+    all_matches = get_live_tenders()
+    query = request.args.get("q", "").lower().strip()
+    
+    if query:
+        all_matches = [m for m in all_matches if query in m["title"].lower() or query in m["buyer"].lower() or query in m["desc"].lower()]
+
+    stats = {
+        "total": len(all_matches),
+        "priority_a": sum(1 for m in all_matches if m["score"] >= 8),
+        "priority_b": sum(1 for m in all_matches if 5 <= m["score"] < 8),
+        "urgent": sum(1 for m in all_matches if m["days_left"] is not None and m["days_left"] <= 7),
+    }
+
+    debug_info = f"Fetched {len(all_matches)} live matches from the last 200 days."
+
+    return render_template('index.html', tenders=all_matches, stats=stats, query=query, debug_info=debug_info)
+
+if __name__ == "__main__":
+    app.run(debug=True, port=5000)
+
+
+===== FILE: app.py =====
+from flask import Flask, render_template, request
+import requests
+import re
+import threading
+import time
+import os
+import json
+from datetime import datetime, timedelta
+from sources import JsonFileSource, ScoutRailSource
+
+
+app = Flask(__name__)
+
+# --- MSHIBE FIT SCORING RULES ---
+SERVICE_TYPES = [
+    {
+        "keywords": ["website development", "website redesign", "cms", "wordpress", "web design"],
+        "category": "Website Design & CMS",
+        "score": 10,
+        "decision": "BID",
+        "reason": "Direct capability match for MSHIBE GROUP."
+    },
+    {
+        "keywords": ["web application", "application development", "custom software", "booking system"],
+        "category": "Web Application",
+        "score": 9,
+        "decision": "BID",
+        "reason": "Strong fit for custom development."
+    },
+        {
+        "keywords": [
+            "contact centre", "contact center",
+            "call centre", "call center",
+            "cloud contact centre", "cloud contact center",
+            "contact centre solution", "contact center solution",
+            "contact centre services", "contact center services",
+            "telephony", "cloud telephony",
+            "ivr", "interactive voice response",
+            "voice logging", "call recording", "speech analytics",
+            "omnichannel", "multi-channel contact", "multichannel contact",
+            "bpo", "business process outsourcing",
+            "call handling", "call handling solution",
+            "customer experience centre", "customer experience center"
+        ],
+        "category": "BPO / Contact Centre",
+        "score": 8,
+        "decision": "REVIEW",
+        "reason": "BPO/contact-centre opportunity — verify telephony, CRM, cloud and SLA requirements."
+    },
+    {
+        "keywords": ["hosting", "maintenance", "domain"],
+        "category": "Hosting & Maintenance",
+        "score": 8,
+        "decision": "REVIEW",
+        "reason": "Strong fit, but verify SLA and server requirements."
+    },
+    {
+        "keywords": ["portal", "digital platform"],
+        "category": "Digital Platform",
+        "score": 7,
+        "decision": "REVIEW",
+        "reason": "Likely fit. Needs context check to ensure it's not a hardware/ERP portal."
+    },
+    {
+        "keywords": ["mobile app", "android", "ios"],
+        "category": "Mobile App",
+        "score": 7,
+        "decision": "REVIEW",
+        "reason": "Possible fit. Requires mobile dev capability."
+    },
+    {
+        "keywords": ["change management", "specialist", "consultant", "prosci", "ampg"],
+        "category": "IT Consulting / Change Management",
+        "score": 2,
+        "decision": "REJECT",
+        "reason": "Requires specialist HR/Change certification, not web development."
+    },
+    {
+        "keywords": ["sap", "erp"],
+        "category": "Enterprise ERP",
+        "score": 0,
+        "decision": "REJECT",
+        "reason": "Outside MSHIBE capability."
+    },
+    {
+        "keywords": ["network", "firewall", "surveillance", "hardware", "medical", "laboratory", "chromatography", "hpic", "hplc"],
+        "category": "Hardware / Scientific",
+        "score": 0,
+        "decision": "REJECT",
+                "reason": "Hardware, infrastructure, or medical equipment."
+    }
+]
+
+# --- EXTERNAL OPPORTUNITY SCORING (grants / accelerators / loans) ---
+OPPORTUNITY_SCORING = {
+    "grant":       {"score": 6, "decision": "REVIEW", "category": "Grant",
+                    "reason": "Grant funding — verify eligibility and alignment."},
+    "accelerator": {"score": 7, "decision": "REVIEW", "category": "Accelerator",
+                    "reason": "Accelerator programme — verify cohort and eligibility."},
+    "loan":        {"score": 5, "decision": "REVIEW", "category": "Loan / Finance",
+                    "reason": "Loan financing — verify terms and repayment capacity."},
+}
+
+def score_external(items):
+    """Attach score/decision/category/reason to non-eTenders opportunities."""
+    out = []
+    for it in items:
+        rule = OPPORTUNITY_SCORING.get(it.get("type"), {
+            "score": 5, "decision": "REVIEW",
+            "category": it.get("type", "Opportunity").title(),
+            "reason": "",
+        })
+        it.update(rule)
+        out.append(it)
+    return out
+
+def get_external_opportunities():
+    """Run all registered external sources and score the results."""
+    sources = [
+        ScoutRailSource(),
+        JsonFileSource("grants",       "grant",       "grants.json"),
+        JsonFileSource("accelerators", "accelerator", "accelerators.json"),
+        JsonFileSource("loans",        "loan",        "loans.json"),
+    ]
+    results = []
+    for s in sources:
+        try:
+            results.extend(s.fetch())
+        except Exception as e:
+            print(f"⚠️ Source {s.name} failed: {e}")
+    return score_external(results)
+
+
+
+
+def _fetch_range(s, e, page_size=100, depth=0):
+    """Recursively fetch a date range, falling back to smaller pages / windows."""
+    results = []
+    page = 1
+    while True:
+        url = (
+            "https://ocds-api.etenders.gov.za/api/OCDSReleases"
+            f"?PageNumber={page}&PageSize={page_size}"
+            f"&dateFrom={s}&dateTo={e}"
+        )
+        data = _get_json(url)
+
+        if data is None:
+            # Page failed at this size.
+            if page_size > 1:
+                # Retry the whole range with a 10× smaller page size.
+                return _fetch_range(s, e, max(1, page_size // 10), depth)
+            else:
+                # PS=1: this single record is bad. Skip it and continue.
+                print(f"  ⚠️ Skipping bad record: {s}..{e} page {page}")
+                page += 1
+                continue
+
+        tenders = data.get("releases", [])
+        results.extend(tenders)
+
+        if len(tenders) < page_size:
+            break
+        page += 1
+        time.sleep(0.2)
+
+    if not results and depth < 3 and s != e:
+        # Everything failed even at PS=1 — split the date window and recurse.
+        d1 = datetime.strptime(s, "%Y-%m-%d")
+        d2 = datetime.strptime(e, "%Y-%m-%d")
+        mid = d1 + (d2 - d1) / 2
+        if mid > d1 and mid < d2:
+            left = _fetch_range(s, mid.strftime("%Y-%m-%d"), 100, depth + 1)
+            right = _fetch_range(mid.strftime("%Y-%m-%d"), e, 100, depth + 1)
+            return left + right
+    return results
+
+def _get_json(url, timeout=8):
+    try:
+        r = requests.get(url, timeout=timeout)
+        if r.status_code == 200:
+            return r.json()
+    except Exception:
+        pass
+    return None
+
+_ETENDERS_FETCH_LOCK = threading.Lock()
+def get_api_tenders(start_date, end_date):
+    """
+    Bounded fetch: tries PS=100, then PS=10, then PS=1 for a small number
+    of pages only. Never walks hundreds of single-record pages.
+    """
+    print(f"  -> Fetching {start_date} to {end_date}")
+    base = "https://ocds-api.etenders.gov.za/api/OCDSReleases"
+    results = []
+
+    for page_size, max_pages in ((100, 5), (10, 5), (1, 10)):
+        page = 1
+        while page <= max_pages:
+            url = (
+                f"{base}?PageNumber={page}&PageSize={page_size}"
+                f"&dateFrom={start_date}&dateTo={end_date}"
+            )
+            data = _get_json(url)
+            if data is None:
+                print(f"     ⚠️ PS={page_size} page {page} failed — trying smaller page size")
+                break  # move to next page_size tier
+            tenders = data.get("releases", [])
+            results.extend(tenders)
+            if len(tenders) < page_size:
+                page = max_pages + 1  # done with this tier
+                break
+            page += 1
+            time.sleep(0.1)
+
+        if results:
+            # Got something at this tier — no need to fall back further
+            break
+
+    print(f"     got {len(results)} tenders")
+    return results
+
+def process_tenders(tenders):
+    """Apply the MSHIBE FIT scoring engine."""
+    matches = []
+    today = datetime.now()
+    
+    for item in tenders:
+        tender = item.get("tender", {})
+        title = tender.get("title", "")
+        desc = tender.get("description", "") or ""
+        search_text = (title + " " + desc).lower()
+        
+        best_match = None
+        
+        # Find the highest-scoring service type
+        for service in SERVICE_TYPES:
+            if any(re.search(r"\b" + re.escape(kw) + r"\b", search_text) for kw in service["keywords"]):
+                if best_match is None or service["score"] > best_match["score"]:
+                    best_match = service
+                    
+        if best_match:
+            closing = tender.get("tenderPeriod", {}).get("endDate", "")
+            try:
+                closing_dt = datetime.strptime(closing[:10], "%Y-%m-%d")
+                if closing_dt.date() < today.date():
+                    continue 
+                closing_str = closing_dt.strftime("%d %b %Y")
+                days_left = (closing_dt.date() - today.date()).days
+            except Exception:
+                closing_str = "Unknown"
+                days_left = None
+
+            docs = tender.get("documents", [])
+            doc_link = docs[0].get("url", "") if docs else ""
+
+            matches.append({
+                "source":   "etenders",
+                "type":     "tender",
+                "score":    best_match["score"],
+                "category": best_match["category"],
+                "decision": best_match["decision"],
+                "reason":   best_match["reason"],
+                "title":    title,
+                "buyer":    item.get("buyer", {}).get("name", "Unknown"),
+                "closing":  closing_str,
+                "days_left": days_left,
+                "desc":     desc[:250] + ("..." if len(desc) > 250 else ""),
+                "link":     doc_link,
+            })
+
+    matches.sort(key=lambda x: x["score"], reverse=True)
+    return matches
+
+
+# --- eTENDERS SOURCE STATUS (drives nav pill + ticker) ---
+ETENDERS_STATUS = {"mode": "empty", "label": "Not fetched yet", "ticker": "Awaiting first fetch"}
+
+_refresh_lock = threading.Lock()
+_refresh_in_progress = False
+
+
+def _scan_etenders():
+    """Blocking scan of MONTHS_BACK months. Returns unique raw tenders."""
+    today = datetime.now()
+    all_tenders = []
+    for month_offset in range(MONTHS_BACK):
+        chunk_end = today - timedelta(days=month_offset * 30)
+        chunk_start = chunk_end - timedelta(days=30)
+        start_str = chunk_start.strftime("%Y-%m-%d")
+        end_str = chunk_end.strftime("%Y-%m-%d")
+        print(f"📅 Scanning {start_str} to {end_str}...")
+        tenders = get_api_tenders(start_str, end_str)
+        all_tenders.extend(tenders)
+    unique_tenders = {t.get('id'): t for t in all_tenders if t.get('id')}
+    return list(unique_tenders.values())
+
+
+def _refresh_cache_async(cache_file):
+    global _refresh_in_progress
+    try:
+        print("📡 Background refresh from National Treasury...")
+        all_tenders = _scan_etenders()
+        print(f"🗂️ Total unique tenders collected: {len(all_tenders)}")
+        if all_tenders:
+            tmp = cache_file + ".tmp"
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(all_tenders, f)
+            os.replace(tmp, cache_file)  # atomic swap
+            ETENDERS_STATUS.update(
+                mode="live",
+                label="Live Data Connected",
+                ticker="Connected to National Treasury API",
+            )
+        else:
+            ETENDERS_STATUS.update(
+                mode="fallback",
+                label="Cache (API down)",
+                ticker="eTenders API unreachable — serving cached tenders",
+            )
+    except Exception as e:
+        print(f"⚠️ Background refresh failed: {e}")
+    finally:
+        with _refresh_lock:
+            _refresh_in_progress = False
+
+
+def get_live_tenders():
+    """Serve cache instantly; refresh eTenders in background when stale."""
+    global _refresh_in_progress
+    cache_file = "tender_cache.json"
+    today = datetime.now()
+
+    if os.path.exists(cache_file):
+        age = today.timestamp() - os.path.getmtime(cache_file)
+
+        if age >= 3600:
+            # Stale → kick off background refresh, serve stale NOW
+            with _refresh_lock:
+                if not _refresh_in_progress:
+                    _refresh_in_progress = True
+                    threading.Thread(
+                        target=_refresh_cache_async,
+                        args=(cache_file,),
+                        daemon=True,
+                    ).start()
+            ETENDERS_STATUS.update(
+                mode="cache",
+                label="Cache (refreshing…)",
+                ticker="Refreshing eTenders data in background",
+            )
+        else:
+            ETENDERS_STATUS.update(
+                mode="cache",
+                label="Cache (fresh)",
+                ticker="Serving fresh cache — eTenders API not queried",
+            )
+
+        with open(cache_file, 'r', encoding='utf-8') as f:
+            return process_tenders(json.load(f))
+
+    # No cache (first ever run) — one blocking scan, unavoidable
+    print("📡 No cache yet — initial fetch from National Treasury...")
+    all_tenders = _scan_etenders()
+    print(f"🗂️ Total unique tenders collected: {len(all_tenders)}")
+
+    if all_tenders:
+        with open(cache_file, 'w', encoding='utf-8') as f:
+            json.dump(all_tenders, f)
+        ETENDERS_STATUS.update(
+            mode="live",
+            label="Live Data Connected",
+            ticker="Connected to National Treasury API",
+        )
+        return process_tenders(all_tenders)
+
+    ETENDERS_STATUS.update(
+        mode="empty",
+        label="No data — API unreachable",
+        ticker="eTenders API unreachable — no cached data",
+    )
+    return []
+@app.route("/")
+def index():
+    tender_matches = get_live_tenders()
+    external_matches = get_external_opportunities()
+    full_matches = tender_matches + external_matches
+
+    query = request.args.get("q", "").lower().strip()
+    type_filter = (request.args.get("type", "all") or "all").lower().strip()
+    closing_filter = (request.args.get("closing", "all") or "all").lower().strip()
+    sort = (request.args.get("sort", "score") or "score").lower().strip()
+
+    # 1. Search (q)
+    search_matches = full_matches
+    if query:
+        search_matches = [
+            m for m in full_matches
+            if query in m.get("title", "").lower()
+            or query in m.get("buyer", "").lower()
+            or query in m.get("desc", "").lower()
+        ]
+
+    # 2. Closing-window filter (applied before facet counts so pill counts
+    #    reflect "what's available under the current search + closing window")
+    closing_base = search_matches
+    if closing_filter in ("7", "30"):
+        limit = int(closing_filter)
+        closing_base = [
+            m for m in closing_base
+            if m.get("days_left") is not None and m["days_left"] <= limit
+        ]
+
+    # 3. Facet counts for the type pills (search + closing aware, type-agnostic)
+    type_counts = {
+        "all":         len(closing_base),
+        "tender":      sum(1 for m in closing_base if m.get("type") == "tender"
+                           and m.get("category") != "BPO / Contact Centre"),
+        "grant":       sum(1 for m in closing_base if m.get("type") == "grant"),
+        "accelerator": sum(1 for m in closing_base if m.get("type") == "accelerator"),
+        "loan":        sum(1 for m in closing_base if m.get("type") == "loan"),
+        "bpo":         sum(1 for m in closing_base if m.get("category") == "BPO / Contact Centre"),
+    }
+
+    # 4. Type filter
+    all_matches = closing_base
+    if type_filter == "bpo":
+        all_matches = [m for m in all_matches if m.get("category") == "BPO / Contact Centre"]
+    elif type_filter == "tender":
+        all_matches = [m for m in all_matches if m.get("type") == "tender"
+                       and m.get("category") != "BPO / Contact Centre"]
+    elif type_filter != "all":
+        all_matches = [m for m in all_matches if m.get("type") == type_filter]
+
+    # 5. Sort
+    if sort == "closing":
+        all_matches.sort(key=lambda x: (
+            x.get("days_left") is None,
+            x.get("days_left") if x.get("days_left") is not None else 10**9,
+        ))
+    elif sort == "title":
+        all_matches.sort(key=lambda x: x.get("title", "").lower())
+    else:
+        all_matches.sort(key=lambda x: x.get("score", 0), reverse=True)
+
+    # 6. Stats (reflect the current filtered view)
+    stats = {
+        "total":        len(all_matches),
+        "priority_a":   sum(1 for m in all_matches if m.get("score", 0) >= 9),
+        "priority_b":   sum(1 for m in all_matches if 5 <= m.get("score", 0) < 9),
+        "grants":       sum(1 for m in all_matches if m.get("type") == "grant"),
+        "accelerators": sum(1 for m in all_matches if m.get("type") == "accelerator"),
+        "loans":        sum(1 for m in all_matches if m.get("type") == "loan"),
+        "bpo":          sum(1 for m in all_matches if m.get("category") == "BPO / Contact Centre"),
+    }
+
+    showing = len(all_matches)
+    total_available = len(full_matches)
+    count_line = (
+        f"{showing} opportunities"
+        if showing == total_available
+        else f"Showing {showing} of {total_available}"
+    )
+
+    debug_info = (
+        f"eTenders: {len(tender_matches)} · "
+        f"External: {len(external_matches)} · "
+        f"{count_line}"
+    )
+
+    filters_active = bool(query) or type_filter != "all" or closing_filter != "all"
+
+    return render_template(
+        "index.html",
+        tenders=all_matches,
+        stats=stats,
+        query=query,
+        type_filter=type_filter,
+        closing_filter=closing_filter,
+        sort=sort,
+        type_counts=type_counts,
+        filters_active=filters_active,
+        debug_info=debug_info,
+        source_status=ETENDERS_STATUS,
+    )
+MONTHS_BACK = 3  # was 6 — halves cold-scan time; older tenders are expired anyway
+@app.route("/favicon.ico")
+def favicon():
+    return app.send_static_file("favicon.ico")
+if __name__ == "__main__":
+    import os
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port)
+
+
+===== FILE: data.js =====
+let tasks = [
+  { id: 1, title: 'Design landing page', done: false },
+  { id: 2, title: 'Write project README', done: true },
+  { id: 3, title: 'Review UX flow', done: false }
+];
+let nextId = 4;
+
+module.exports = {
+  getTasks: () => tasks,
+  addTask: (title) => {
+    const task = { id: nextId++, title, done: false };
+    tasks.push(task);
+    return task;
+  },
+  toggleTask: (id) => {
+    const t = tasks.find(t => t.id === id);
+    if (t) t.done = !t.done;
+    return t;
+  },
+  deleteTask: (id) => {
+    tasks = tasks.filter(t => t.id !== id);
+  }
+};
+
+
+
+===== FILE: diag_etenders.py =====
+import requests
+from datetime import datetime, timedelta
+
+today = datetime.now().date()
+start = (today - timedelta(days=7)).isoformat()
+end = today.isoformat()
+
+def probe(label, url):
+    try:
+        r = requests.get(url, timeout=15)
+        print(f"{label:35s} -> {r.status_code}")
+    except Exception as e:
+        print(f"{label:35s} -> ERROR {e}")
+
+base = "https://ocds-api.etenders.gov.za/api/OCDSReleases"
+
+probe("PS=100 (current)",    f"{base}?PageNumber=1&PageSize=100&dateFrom={start}&dateTo={end}")
+probe("PS=10",               f"{base}?PageNumber=1&PageSize=10&dateFrom={start}&dateTo={end}")
+probe("PS=1",                f"{base}?PageNumber=1&PageSize=1&dateFrom={start}&dateTo={end}")
+probe("no date filter, PS=10", f"{base}?PageNumber=1&PageSize=10")
+probe("30-day window, PS=10",  f"{base}?PageNumber=1&PageSize=10&dateFrom={(today-timedelta(days=30)).isoformat()}&dateTo={end}")
+
+
+
+===== FILE: diag_etenders2.py =====
+import requests
+from datetime import datetime, timedelta
+
+today = datetime.now().date()
+base = "https://ocds-api.etenders.gov.za/api/OCDSReleases"
+
+def probe(label, url):
+    try:
+        r = requests.get(url, timeout=15)
+        print(f"{label:28s} -> {r.status_code}")
+    except Exception as e:
+        print(f"{label:28s} -> ERROR {e}")
+
+for offset in range(6):
+    chunk_end = today - timedelta(days=offset * 30)
+    chunk_start = chunk_end - timedelta(days=30)
+    probe(
+        f"month-{offset} PS=100",
+        f"{base}?PageNumber=1&PageSize=100&dateFrom={chunk_start.isoformat()}&dateTo={chunk_end.isoformat()}",
+    )
+
+
+
+===== FILE: diag_sources.py =====
+import json
+from sources import JsonFileSource
+
+for name, typ, path in [
+    ("grants", "grant", "grants.json"),
+    ("accelerators", "accelerator", "accelerators.json"),
+    ("loans", "loan", "loans.json"),
+]:
+    with open(path, encoding="utf-8") as f:
+        raw = json.load(f)
+    src = JsonFileSource(name, typ, path)
+    loaded = src.fetch()
+    print(f"{name}: raw={len(raw)} loaded={len(loaded)}")
+
+
+
+===== FILE: make_icons.py =====
+from PIL import Image, ImageDraw, ImageFont
+import os
+
+os.makedirs("static", exist_ok=True)
+
+src = Image.open("logo.png").convert("RGBA")
+
+# Helper: trim white border if present, else keep
+def trimmed(im):
+    # make white/near-white transparent only for trimming bounds
+    gray = im.convert("L")
+    bbox = gray.point(lambda x: 0 if x > 245 else 255).getbbox()
+    if bbox:
+        return im.crop(bbox)
+    return im
+
+icon = trimmed(src)
+
+# --- favicon.png (64x64) & apple-touch-icon.png (180x180) ---
+def square_icon(im, size):
+    canvas = Image.new("RGBA", (size, size), (255, 255, 255, 0))
+    im2 = im.copy()
+    im2.thumbnail((int(size * 0.86), int(size * 0.86)), Image.LANCZOS)
+    x = (size - im2.width) // 2
+    y = (size - im2.height) // 2
+    canvas.paste(im2, (x, y), im2)
+    return canvas
+
+square_icon(icon, 64).save("static/favicon.png")
+square_icon(icon, 180).save("static/apple-touch-icon.png")
+
+# --- favicon.ico (multi-size) ---
+ico_base = Image.new("RGBA", (256, 256), (255, 255, 255, 0))
+im2 = icon.copy()
+im2.thumbnail((230, 230), Image.LANCZOS)
+ico_base.paste(im2, ((256 - im2.width) // 2, (256 - im2.height) // 2), im2)
+ico_base.save(
+    "static/favicon.ico",
+    format="ICO",
+    sizes=[(16, 16), (32, 32), (48, 48), (64, 64)]
+)
+
+# --- og-image.png (1200x630 social share card) ---
+W, H = 1200, 630
+og = Image.new("RGB", (W, H), (255, 255, 255))
+draw = ImageDraw.Draw(og)
+
+# soft top gradient bar
+for y in range(8):
+    c = (16 + y*2, 185 - y*10, 180 - y*10)
+    draw.line([(0, y), (W, y)], fill=c)
+
+# logo centered upper-middle
+logo = icon.copy()
+logo.thumbnail((280, 280), Image.LANCZOS)
+og.paste(logo, ((W - logo.width) // 2, 85), logo)
+
+# fonts (Windows paths, with fallback)
+def load_font(bold, size):
+    candidates = [
+        r"C:\Windows\Fonts\segoeuib.ttf" if bold else r"C:\Windows\Fonts\segoeui.ttf",
+        r"C:\Windows\Fonts\arialbd.ttf" if bold else r"C:\Windows\Fonts\arial.ttf",
+    ]
+    for p in candidates:
+        if os.path.exists(p):
+            return ImageFont.truetype(p, size)
+    return ImageFont.load_default()
+
+f_title = load_font(True, 54)
+f_sub   = load_font(False, 28)
+f_small = load_font(False, 22)
+
+def center_text(y, text, font, fill):
+    bbox = draw.textbbox((0, 0), text, font=font)
+    tw = bbox[2] - bbox[0]
+    draw.text(((W - tw) // 2, y), text, font=font, fill=fill)
+
+center_text(395, "MSHIBE GROUP", f_title, (17, 24, 39))
+center_text(465, "Opportunity Dashboard", f_sub, (79, 70, 229))
+center_text(520, "Tenders Â· Grants Â· Accelerators Â· Loans Â· BPO", f_small, (107, 114, 128))
+
+og.save("static/og-image.png", "PNG")
+
+print("Generated:")
+for f in ["favicon.ico", "favicon.png", "apple-touch-icon.png", "og-image.png"]:
+    p = os.path.join("static", f)
+    print(f"  {p} ({os.path.getsize(p):,} bytes)")
+
+
+===== FILE: package.json =====
+{
+  "name": "taskflow",
+  "version": "1.0.0",
+  "description": "A calm task manager",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.0",
+    "ejs": "^3.1.10"
+  }
+}
+
+
+
+===== FILE: README.md =====
+# mshibe
+
+
+
+===== FILE: requirements.txt =====
+Flask
+requests
+waitress
+gunicorn
+
+
+===== FILE: server.js =====
+const express = require('express');
+const store = require('./data');
+const app = express();
+
+app.set('view engine', 'ejs');
+app.use(express.static('public'));
+app.use(express.json());
+
+app.get('/', (req, res) => {
+  res.render('index', { tasks: store.getTasks() });
+});
+
+app.get('/api/tasks', (req, res) => {
+  res.json(store.getTasks());
+});
+
+app.post('/api/tasks', (req, res) => {
+  const title = (req.body.title || '').trim();
+  if (!title) return res.status(400).json({ error: 'Title required' });
+  res.status(201).json(store.addTask(title));
+});
+
+app.patch('/api/tasks/:id', (req, res) => {
+  const task = store.toggleTask(Number(req.params.id));
+  if (!task) return res.status(404).json({ error: 'Not found' });
+  res.json(task);
+});
+
+app.delete('/api/tasks/:id', (req, res) => {
+  store.deleteTask(Number(req.params.id));
+  res.status(204).end();
+});
+
+app.listen(3000, () => {
+  console.log('TaskFlow running -> http://localhost:3000');
+});
+
+
+
+===== FILE: sources.py =====
+"""
+Pluggable opportunity sources.
+
+Each source returns a list of dicts in a common schema, so app.py can
+score and render grants / accelerators / loans the same way it renders
+eTenders matches.
+"""
+
+import json
+import os
+import requests
+from datetime import datetime
+
+
+# ---------------------------------------------------------------------------
+# Deadline normalisation
+# ---------------------------------------------------------------------------
+ROLLING_KEYWORDS = {"rolling", "ongoing", "open", "year-round", "annual", "various"}
+
+
+def _normalise_closing(closing_raw: str, today):
+    """
+    Return (closing_str, days_left).
+    - YYYY-MM-DD in the future â†’ formatted date + days_left
+    - YYYY-MM-DD in the past    â†’ (None, None)  â†’ caller skips
+    - "Rolling"/"Ongoing" etc.  â†’ ("Rolling", None)
+    - empty / unparseable       â†’ ("Rolling", None)
+    """
+    if not closing_raw:
+        return "Rolling", None
+    low = str(closing_raw).strip().lower()
+    if low in ROLLING_KEYWORDS:
+        return "Rolling", None
+    try:
+        dt = datetime.strptime(closing_raw[:10], "%Y-%m-%d").date()
+        if dt < today:
+            return None, None
+        return dt.strftime("%d %b %Y"), (dt - today).days
+    except Exception:
+        return "Rolling", None
+
+
+# ---------------------------------------------------------------------------
+# Base class â€” MUST come before any subclass
+# ---------------------------------------------------------------------------
+class Source:
+    """Base class. Subclasses override fetch()."""
+
+    name = "base"
+    type = "unknown"
+
+    def fetch(self, start_date=None, end_date=None):
+        raise NotImplementedError
+
+
+# ---------------------------------------------------------------------------
+# Curated JSON source
+# ---------------------------------------------------------------------------
+class JsonFileSource(Source):
+    """
+    Reads a curated JSON list of opportunities.
+
+    Expected file shape:
+    [
+      {"title": "...", "provider": "...", "closing": "YYYY-MM-DD",
+       "description": "...", "link": "https://..."},
+      ...
+    ]
+    """
+
+    def __init__(self, name, opp_type, path):
+        self.name = name
+        self.type = opp_type
+        self.path = path
+
+    def fetch(self, start_date=None, end_date=None):
+        if not os.path.exists(self.path):
+            return []
+
+        with open(self.path, "r", encoding="utf-8") as f:
+            items = json.load(f)
+
+        today = datetime.now().date()
+        out = []
+
+        for it in items:
+            closing_str, days_left = _normalise_closing(it.get("closing", ""), today)
+
+            # Skip only entries with a parsed date in the past.
+            if closing_str is None:
+                continue
+
+            out.append({
+                "source":    self.name,
+                "type":      self.type,
+                "title":     it.get("title", ""),
+                "buyer":     it.get("provider", "Unknown"),
+                "closing":   closing_str or "Rolling",
+                "days_left": days_left,
+                "desc":      (it.get("description", "") or "")[:250],
+                "link":      it.get("link", ""),
+                "raw":       it,
+            })
+
+        return out
+
+
+# ---------------------------------------------------------------------------
+# ScoutRail live source (grants / accelerators / RFPs, market: za)
+# ---------------------------------------------------------------------------
+SCOUTRAIL_URL = "https://scoutrail.io/api/agent/v1/scout"
+SCOUTRAIL_CACHE_FILE = "scoutrail_cache.json"
+SCOUTRAIL_CACHE_TTL = 6 * 3600  # 6 hours
+
+
+class ScoutRailSource(Source):
+    name = "scoutrail"
+    type = "mixed"
+    URL = SCOUTRAIL_URL
+
+    _TYPE_MAP = {
+        "grant": "grant",
+        "accelerator": "accelerator",
+        "loan": "loan",
+        "finance": "loan",
+        "tender": None,  # tenders come from eTenders â€” skip
+    }
+
+    def _parse(self, data):
+        today = datetime.now().date()
+        out = []
+        for group in data.get("groups") or []:
+            for item in group.get("items") or []:
+                raw_cls = (item.get("classification") or "").strip().lower()
+                if raw_cls == "tender":
+                    continue
+                opp_type = self._TYPE_MAP.get(raw_cls, "grant")
+
+                deadline = item.get("deadline")
+                closing_raw = ""
+                if isinstance(deadline, dict):
+                    closing_raw = (
+                        deadline.get("date") or deadline.get("iso") or deadline.get("value") or ""
+                    )
+                elif isinstance(deadline, str):
+                    closing_raw = deadline
+
+                closing_str, days_left = _normalise_closing(closing_raw, today)
+
+                out.append({
+                    "source":    "scoutrail",
+                    "type":      opp_type,
+                    "title":     item.get("title") or "",
+                    "buyer":     item.get("buyer") or "Unknown",
+                    "closing":   closing_str or "Rolling",
+                    "days_left": days_left,
+                    "desc":      (item.get("description") or "")[:250],
+                    "link":      ((item.get("links") or {}).get("original")) or "",
+                    "raw":       item,
+                })
+        return out
+
+    def fetch(self, start_date=None, end_date=None):
+        # 1) Cache hit â€” return immediately, no network
+        if os.path.exists(SCOUTRAIL_CACHE_FILE):
+            age = datetime.now().timestamp() - os.path.getmtime(SCOUTRAIL_CACHE_FILE)
+            if age < SCOUTRAIL_CACHE_TTL:
+                print("âš¡ ScoutRail: using cached response")
+                try:
+                    with open(SCOUTRAIL_CACHE_FILE, "r", encoding="utf-8") as f:
+                        return self._parse(json.load(f))
+                except Exception:
+                    pass  # corrupt cache â†’ fall through to live fetch
+
+        # 2) Live fetch
+        payload = {"business": BUSINESS_DESCRIPTION, "markets": ["za"]}
+        headers = {"Content-Type": "application/json"}
+
+        key = (os.environ.get("SCOUTRAIL_API_KEY") or "").strip()
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+        else:
+            print("âš ï¸ ScoutRail: no SCOUTRAIL_API_KEY â€” anonymous 2-result sample")
+
+        try:
+            r = requests.post(self.URL, json=payload, headers=headers, timeout=15)
+            r.raise_for_status()
+            data = r.json()
+        except Exception as e:
+            print(f"âš ï¸ ScoutRail fetch failed: {e}")
+            # fall back to stale cache if present
+            if os.path.exists(SCOUTRAIL_CACHE_FILE):
+                print("âš ï¸ ScoutRail: using stale cache after failed fetch")
+                try:
+                    with open(SCOUTRAIL_CACHE_FILE, "r", encoding="utf-8") as f:
+                        return self._parse(json.load(f))
+                except Exception:
+                    pass
+            return []
+
+        counts = data.get("counts") or {}
+        print(
+            f"ðŸ›°ï¸ ScoutRail: shown={counts.get('shown')} "
+            f"total={counts.get('total')} lockedBriefs={counts.get('lockedBriefs')}"
+        )
+
+        try:
+            with open(SCOUTRAIL_CACHE_FILE, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+        except Exception:
+            pass
+
+        return self._parse(data)
+
+
+===== FILE: test_sources.py =====
+from sources import JsonFileSource
+
+for name, typ, path in [
+    ("grants", "grant", "grants.json"),
+    ("accelerators", "accelerator", "accelerators.json"),
+    ("loans", "loan", "loans.json"),
+]:
+    src = JsonFileSource(name, typ, path)
+    items = src.fetch()
+    print(f"{name}: {len(items)} item(s)")
+    for it in items:
+        print(f"  [{it['type']}] {it['title'][:50]} — closing {it['closing']} ({it['days_left']} days)")
+
+
+
+===== FILE: public\app.js =====
+const form = document.getElementById('task-form');
+const input = document.getElementById('task-input');
+const list = document.getElementById('task-list');
+const empty = document.getElementById('empty-state');
+
+function refreshEmpty() {
+  empty.hidden = list.children.length > 0;
+}
+refreshEmpty();
+
+function makeTaskEl(task) {
+  const li = document.createElement('li');
+  li.className = 'task' + (task.done ? ' task--done' : '');
+  li.dataset.id = task.id;
+  li.innerHTML = `
+    <button class="task__toggle" aria-label="Toggle task">
+      <span class="check">${task.done ? '✓' : ''}</span>
+    </button>
+    <span class="task__title"></span>
+    <button class="task__delete" aria-label="Delete task">×</button>
+  `;
+  li.querySelector('.task__title').textContent = task.title;
+  return li;
+}
+
+form.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const title = input.value.trim();
+  if (!title) return;
+
+  const res = await fetch('/api/tasks', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title })
+  });
+  if (!res.ok) return;
+
+  const task = await res.json();
+  list.appendChild(makeTaskEl(task));
+  input.value = '';
+  input.focus();
+  refreshEmpty();
+});
+
+list.addEventListener('click', async (e) => {
+  const li = e.target.closest('.task');
+  if (!li) return;
+  const id = li.dataset.id;
+
+  if (e.target.closest('.task__toggle')) {
+    const res = await fetch(`/api/tasks/${id}`, { method: 'PATCH' });
+    if (!res.ok) return;
+    const task = await res.json();
+    li.classList.toggle('task--done', task.done);
+    li.querySelector('.check').textContent = task.done ? '✓' : '';
+  }
+
+  if (e.target.closest('.task__delete')) {
+    await fetch(`/api/tasks/${id}`, { method: 'DELETE' });
+    li.style.opacity = '0';
+    setTimeout(() => { li.remove(); refreshEmpty(); }, 150);
+  }
+});
+
+
+
+===== FILE: public\style.css =====
+:root {
+  --bg: #f6f7fb;
+  --card: #ffffff;
+  --text: #1f2430;
+  --muted: #6b7280;
+  --accent: #4f46e5;
+  --accent-hover: #4338ca;
+  --done: #9ca3af;
+  --danger: #ef4444;
+  --radius: 12px;
+  --shadow: 0 4px 16px rgba(0,0,0,0.06);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  min-height: 100vh;
+  display: grid;
+  place-items: start center;
+  padding: 48px 16px;
+}
+.app {
+  width: 100%;
+  max-width: 520px;
+  background: var(--card);
+  border-radius: var(--radius);
+  padding: 32px;
+  box-shadow: var(--shadow);
+}
+.app__header h1 { margin: 0; font-size: 1.75rem; letter-spacing: -0.02em; }
+.subtitle { margin: 4px 0 24px; color: var(--muted); font-size: 0.95rem; }
+.task-form { display: flex; gap: 8px; margin-bottom: 24px; }
+.task-form input {
+  flex: 1; padding: 12px 14px; border: 1px solid #e5e7eb;
+  border-radius: 10px; font-size: 1rem;
+  transition: border-color .15s, box-shadow .15s;
+}
+.task-form input:focus {
+  outline: none; border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(79,70,229,.15);
+}
+.task-form button {
+  padding: 12px 20px; border: none; border-radius: 10px;
+  background: var(--accent); color: #fff; font-weight: 600;
+  cursor: pointer; transition: background .15s, transform .08s;
+}
+.task-form button:hover { background: var(--accent-hover); }
+.task-form button:active { transform: scale(0.97); }
+.task-list {
+  list-style: none; margin: 0; padding: 0;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.task {
+  display: flex; align-items: center; gap: 12px;
+  padding: 12px 14px; background: var(--bg); border-radius: 10px;
+  animation: fadeIn .2s ease;
+}
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.task__toggle {
+  width: 24px; height: 24px; border: 2px solid var(--done);
+  border-radius: 50%; background: transparent; cursor: pointer;
+  display: grid; place-items: center; padding: 0;
+  transition: all .15s;
+}
+.task--done .task__toggle {
+  background: var(--accent); border-color: var(--accent); color: #fff;
+}
+.check { font-size: 13px; line-height: 1; }
+.task__title { flex: 1; font-size: 1rem; transition: color .15s; }
+.task--done .task__title { color: var(--done); text-decoration: line-through; }
+.task__delete {
+  background: transparent; border: none; color: var(--danger);
+  font-size: 1.4rem; line-height: 1; cursor: pointer;
+  opacity: 0; transition: opacity .15s;
+}
+.task:hover .task__delete { opacity: 1; }
+.empty { text-align: center; color: var(--muted); margin-top: 16px; font-size: .95rem; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0;
+  margin: -1px; overflow: hidden; clip: rect(0,0,0,0);
+  white-space: nowrap; border: 0;
+}
+@media (max-width: 480px) {
+  .app { padding: 24px 20px; }
+  .task__delete { opacity: 1; }
+}
+
+
+
+===== FILE: static\style.css =====
+/* ==========================================================================
+   MSHIBE GROUP — Opportunity Dashboard
+   Clean external stylesheet (teal theme, no legacy TaskFlow/purple rules)
+   ========================================================================== */
+
+:root {
+  --bg: #f6f7fb;
+  --surface: #ffffff;
+  --ink: #0f172a;
+  --muted: #64748b;
+  --line: #e2e8f0;
+
+  /* Teal primary */
+  --primary: #0d9488;
+  --primary-dark: #0f766e;
+
+  --green: #10b981;
+  --amber: #f59e0b;
+  --red: #ef4444;
+
+  --radius: 16px;
+  --shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 8px 24px -12px rgba(15, 23, 42, .12);
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+
+body {
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  color: var(--ink);
+  background:
+    radial-gradient(1200px 500px at 80% -100px, rgba(13, 148, 136, .10), transparent 60%),
+    radial-gradient(900px 400px at 0% 0%, rgba(29, 78, 216, .07), transparent 55%),
+    var(--bg);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+.icon {
+  width: 1em;
+  height: 1em;
+  display: inline-block;
+  vertical-align: -0.15em;
+  flex-shrink: 0;
+}
+
+/* --------------------------------------------------------------------------
+   Top bar
+   -------------------------------------------------------------------------- */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  backdrop-filter: blur(12px);
+  background: rgba(255, 255, 255, .82);
+  border-bottom: 1px solid var(--line);
+}
+
+.topbar-inner {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 0 20px;
+  height: 60px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-decoration: none;
+  color: inherit;
+}
+
+.brand-logo {
+  height: 30px;
+  width: auto;
+  border-radius: 8px;
+  display: block;
+}
+
+.brand-name {
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  font-size: 1.02rem;
+}
+
+.brand-sub {
+  font-size: .68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .09em;
+  background: #ccfbf1;
+  color: #115e59;
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+
+/* --------------------------------------------------------------------------
+   Page & hero
+   -------------------------------------------------------------------------- */
+.page {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 38px 20px 110px;
+}
+
+.hero { margin-bottom: 26px; }
+
+.hero h1 {
+  font-size: clamp(1.9rem, 4vw, 2.6rem);
+  letter-spacing: -0.03em;
+  line-height: 1.08;
+  margin: 0 0 10px;
+}
+
+.hero p {
+  color: var(--muted);
+  font-size: 1.02rem;
+  max-width: 640px;
+  margin: 0;
+}
+
+/* --------------------------------------------------------------------------
+   Controls card (search + filter pills + sort)
+   -------------------------------------------------------------------------- */
+.controls {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-bottom: 26px;
+}
+
+.search-row {
+  display: flex;
+  gap: 8px;
+}
+
+.search-field {
+  flex: 1;
+  position: relative;
+}
+
+.search-field .icon {
+  position: absolute;
+  left: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted);
+  width: 18px;
+  height: 18px;
+}
+
+.search-field input {
+  width: 100%;
+  padding: 13px 14px 13px 42px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font: inherit;
+  font-size: .95rem;
+  background: #f8fafc;
+  transition: border-color .15s, box-shadow .15s, background .15s;
+}
+
+.search-field input:focus {
+  outline: none;
+  background: #fff;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 4px rgba(13, 148, 136, .15);
+}
+
+.search-row button {
+  padding: 0 22px;
+  background: var(--primary);
+  color: #fff;
+  border: 0;
+  border-radius: 10px;
+  font-weight: 700;
+  font-size: .93rem;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background .15s;
+}
+
+.search-row button:hover {
+  background: var(--primary-dark);
+}
+
+/* Filter pills */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--muted);
+  font-size: .83rem;
+  font-weight: 600;
+  text-decoration: none;
+  transition: all .15s;
+}
+
+.pill:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.pill.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+  box-shadow: 0 4px 12px -4px rgba(13, 148, 136, .55);
+}
+
+.pill .n {
+  font-weight: 500;
+  opacity: .75;
+}
+
+/* Bottom row of controls */
+.controls-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+.result-count {
+  font-size: .84rem;
+  color: var(--muted);
+}
+
+.result-count strong {
+  color: var(--ink);
+}
+
+.sorts {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.sorts select {
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+  font-size: .84rem;
+  background: #fff;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.sorts select:focus {
+  outline: none;
+  border-color: var(--primary);
+}
+
+.reset-link {
+  font-size: .84rem;
+  color: var(--primary);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.reset-link:hover {
+  text-decoration: underline;
+}
+
+/* --------------------------------------------------------------------------
+   Cards grid
+   -------------------------------------------------------------------------- */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 16px;
+}
+
+.opp-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 20px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: transform .18s, box-shadow .18s, border-color .18s;
+}
+
+.opp-card:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 14px 34px -16px rgba(15, 23, 42, .22);
+  border-color: #99f6e4;
+}
+
+.opp-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.opp-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+/* Score ring */
+.score-ring {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  position: relative;
+  background: conic-gradient(var(--ring, var(--primary)) var(--p, 0deg), #e2e8f0 0);
+  display: grid;
+  place-items: center;
+}
+
+.score-ring::before {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  background: var(--surface);
+}
+
+.score-num {
+  position: relative;
+  font-weight: 800;
+  font-size: .95rem;
+  line-height: 1;
+}
+
+.score-num small {
+  font-size: .58rem;
+  font-weight: 600;
+  opacity: .65;
+  margin-left: 1px;
+}
+
+.tier-high { --ring: var(--green); color: #047857; }
+.tier-mid  { --ring: var(--amber); color: #b45309; }
+.tier-low  { --ring: var(--red);   color: #b91c1c; }
+
+/* Type chips */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: .7rem;
+  font-weight: 700;
+  letter-spacing: .03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.chip-type-tender      { background: #dbeafe; color: #1d4ed8; }
+.chip-type-grant       { background: #dcfce7; color: #166534; }
+.chip-type-accelerator { background: #fef3c7; color: #92400e; }
+.chip-type-loan        { background: #cffafe; color: #155e75; }
+.chip-type-other       { background: #e2e8f0; color: #334155; }
+
+.chip-urgent {
+  background: #fee2e2;
+  color: #b91c1c;
+  animation: blink 2s infinite;
+}
+
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .65; }
+}
+
+/* Card content */
+.opp-title {
+  font-size: 1.08rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  margin: 0;
+  line-height: 1.35;
+}
+
+.opp-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: .84rem;
+  color: var(--muted);
+}
+
+.meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.meta-item .icon {
+  width: 15px;
+  height: 15px;
+  opacity: .7;
+}
+
+.meta-urgent { color: #b91c1c; font-weight: 600; }
+.meta-warn   { color: #b45309; font-weight: 600; }
+
+.opp-desc {
+  margin: 2px 0 0;
+  font-size: .9rem;
+  color: var(--muted);
+  line-height: 1.55;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.matched {
+  font-size: .78rem;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.matched .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.opp-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 16px;
+  border-radius: 9px;
+  background: var(--primary);
+  color: #fff;
+  font-size: .85rem;
+  font-weight: 700;
+  text-decoration: none;
+  transition: background .15s;
+}
+
+.cta:hover {
+  background: var(--primary-dark);
+}
+
+.cta .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.no-link {
+  font-size: .84rem;
+  color: var(--muted);
+}
+
+.source-tag {
+  font-size: .68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  color: #64748b;
+  background: #f1f5f9;
+  padding: 3px 8px;
+  border-radius: 6px;
+}
+
+/* --------------------------------------------------------------------------
+   Empty state
+   -------------------------------------------------------------------------- */
+.empty {
+  text-align: center;
+  padding: 70px 20px;
+  background: var(--surface);
+  border: 1px dashed #cbd5e1;
+  border-radius: var(--radius);
+}
+
+.empty h3 {
+  margin: 0 0 6px;
+  font-size: 1.2rem;
+}
+
+.empty p {
+  color: var(--muted);
+  margin: 0 0 14px;
+}
+
+/* --------------------------------------------------------------------------
+   Fixed ticker
+   -------------------------------------------------------------------------- */
+.ticker-wrap {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 60;
+  background: #0f172a;
+  color: #fff;
+  overflow: hidden;
+  border-top: 1px solid rgba(255, 255, 255, .08);
+}
+
+.ticker {
+  display: flex;
+  width: max-content;
+  white-space: nowrap;
+  animation: ticker 32s linear infinite;
+}
+
+.ticker:hover {
+  animation-play-state: paused;
+}
+
+.ticker-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 11px 28px;
+  font-size: .8rem;
+  letter-spacing: .03em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  opacity: .88;
+}
+
+.ticker-item .icon {
+  width: 14px;
+  height: 14px;
+}
+
+@keyframes ticker {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+
+/* --------------------------------------------------------------------------
+   Responsive
+   -------------------------------------------------------------------------- */
+@media (max-width: 900px) {
+  .grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 640px) {
+  .search-row { flex-direction: column; }
+  .search-row button { padding: 13px; }
+  .controls-bottom { flex-direction: column; align-items: stretch; }
+  .sorts { flex-direction: column; }
+  .sorts select { width: 100%; }
+  .brand-sub { display: none; }
+}
+
+
+===== FILE: templates\index.html =====
+{%- macro icon(name) -%}
+<svg class="icon icon--{{ name }}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  {%- if name == 'building' -%}
+    <rect x="4" y="2" width="16" height="20" rx="2"/>
+    <path d="M9 22v-4h6v4M8 6h.01M16 6h.01M12 6h.01M12 10h.01M12 14h.01M16 10h.01M16 14h.01M8 10h.01M8 14h.01"/>
+  {%- elif name == 'calendar' -%}
+    <rect x="3" y="4" width="18" height="18" rx="2"/>
+    <path d="M16 2v4M8 2v4M3 10h18"/>
+  {%- elif name == 'key' -%}
+    <circle cx="7.5" cy="15.5" r="5.5"/>
+    <path d="M21 2l-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/>
+  {%- elif name == 'broadcast' -%}
+    <circle cx="12" cy="12" r="2"/>
+    <path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/>
+  {%- elif name == 'zap' -%}
+    <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+  {%- elif name == 'target' -%}
+    <circle cx="12" cy="12" r="10"/>
+    <circle cx="12" cy="12" r="6"/>
+    <circle cx="12" cy="12" r="2"/>
+  {%- elif name == 'search' -%}
+    <circle cx="11" cy="11" r="8"/>
+    <path d="M21 21l-4.35-4.35"/>
+  {%- elif name == 'clock' -%}
+    <circle cx="12" cy="12" r="10"/>
+    <polyline points="12 6 12 12 16 14"/>
+  {%- elif name == 'external' -%}
+    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+    <polyline points="15 3 21 3 21 9"/>
+    <line x1="10" y1="14" x2="21" y2="3"/>
+  {%- endif -%}
+</svg>
+{%- endmacro -%}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MSHIBE GROUP | Opportunity Dashboard</title>
+
+  <!-- Favicon -->
+  <link rel="icon" href="{{ url_for('static', filename='favicon.ico') }}" sizes="any">
+  <link rel="icon" type="image/png" href="{{ url_for('static', filename='favicon.png') }}">
+  <link rel="apple-touch-icon" href="{{ url_for('static', filename='apple-touch-icon.png') }}">
+  <meta name="theme-color" content="#0d9488">
+  
+  <!-- Link preview / Open Graph -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="MSHIBE GROUP">
+  <meta property="og:title" content="MSHIBE GROUP | Opportunity Dashboard">
+  <meta property="og:description" content="Live South African tenders, grants, accelerators, loans and BPO opportunities matched to MSHIBE's capabilities.">
+  <meta property="og:url" content="{{ request.url_root }}">
+  <meta property="og:image" content="{{ request.url_root.rstrip('/') }}{{ url_for('static', filename='og-image.png') }}">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="MSHIBE GROUP | Opportunity Dashboard">
+  <meta name="twitter:description" content="Live South African tenders, grants, accelerators, loans and BPO opportunities matched to MSHIBE's capabilities.">
+  <meta name="twitter:image" content="{{ request.url_root.rstrip('/') }}{{ url_for('static', filename='og-image.png') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
+</head>
+<body>
+
+  <!-- Top bar -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/">
+        <img class="brand-logo" src="{{ url_for('static', filename='logo.png') }}" alt="" onerror="this.remove()">
+        <span class="brand-name">MSHIBE GROUP</span>
+        <span class="brand-sub">Opportunity Radar</span>
+      </a>
+    </div>
+  </header>
+
+  <main class="page">
+
+    <section class="hero">
+      <h1>Find work.<br>Win contracts.</h1>
+      <p>Live South African tenders, grants, accelerators and loans — matched to what MSHIBE does best.</p>
+    </section>
+
+    <!-- Controls -->
+    <section class="controls">
+      <form class="search-row" method="get">
+        <div class="search-field">
+          {{ icon('search') }}
+          <input type="text" name="q" value="{{ query }}" placeholder="Search opportunities by title, buyer or description..." />
+        </div>
+        <input type="hidden" name="type" value="{{ type_filter }}" />
+        <input type="hidden" name="sort" value="{{ sort }}" />
+        <input type="hidden" name="closing" value="{{ closing_filter }}" />
+        <button type="submit">Search</button>
+      </form>
+
+      <div class="chips">
+        {% for key, label in [('all', 'All'), ('tender', 'Tenders'), ('grant', 'Grants'), ('accelerator', 'Accelerators'), ('loan', 'Loans'), ('bpo', 'BPO')] %}
+          {% set qs = [] %}
+          {% if query %}{% set _ = qs.append('q=' ~ query|urlencode) %}{% endif %}
+          {% if key != 'all' %}{% set _ = qs.append('type=' ~ key) %}{% endif %}
+          {% if sort != 'score' %}{% set _ = qs.append('sort=' ~ sort) %}{% endif %}
+          {% if closing_filter != 'all' %}{% set _ = qs.append('closing=' ~ closing_filter) %}{% endif %}
+          <a href="/{% if qs %}?{{ qs|join('&') }}{% endif %}"
+             class="pill {% if type_filter == key %}active{% endif %}">
+            {{ label }} <span class="n">{{ type_counts[key] }}</span>
+          </a>
+        {% endfor %}
+      </div>
+
+      <div class="controls-bottom">
+        <span class="result-count">{{ debug_info }}</span>
+        <div class="sorts">
+          <form method="get" style="display:contents">
+            <input type="hidden" name="q" value="{{ query }}" />
+            <input type="hidden" name="type" value="{{ type_filter }}" />
+            <select name="sort" onchange="this.form.submit()" aria-label="Sort">
+              <option value="score" {% if sort == 'score' %}selected{% endif %}>Highest score</option>
+              <option value="closing" {% if sort == 'closing' %}selected{% endif %}>Closing soonest</option>
+              <option value="title" {% if sort == 'title' %}selected{% endif %}>Title A–Z</option>
+            </select>
+            <select name="closing" onchange="this.form.submit()" aria-label="Closing window">
+              <option value="all" {% if closing_filter == 'all' %}selected{% endif %}>Any deadline</option>
+              <option value="30" {% if closing_filter == '30' %}selected{% endif %}>Next 30 days</option>
+              <option value="7" {% if closing_filter == '7' %}selected{% endif %}>Next 7 days</option>
+            </select>
+          </form>
+          {% if filters_active %}<a href="/" class="reset-link">Reset</a>{% endif %}
+        </div>
+      </div>
+    </section>
+
+    <!-- Results -->
+    {% if not tenders %}
+      <div class="empty">
+        <h3>No matching opportunities found</h3>
+        <p>Try adjusting your search or clearing the filters.</p>
+        {% if filters_active %}<a href="/" class="reset-link">Clear all filters</a>{% endif %}
+      </div>
+    {% else %}
+      <section class="grid">
+        {% for t in tenders %}
+          {% set tier = 'high' if t.score >= 8 else ('mid' if t.score >= 5 else 'low') %}
+          <article class="opp-card">
+            <div class="opp-top">
+              <div class="score-ring tier-{{ tier }}" style="--p: {{ t.score * 36 }}deg" title="Score {{ t.score }}/10">
+                <span class="score-num">{{ t.score }}<small>/10</small></span>
+              </div>
+              <div class="opp-chips">
+                <span class="chip chip-type-{{ t.type or 'other' }}">{{ t.category or (t.type or 'opportunity')|title }}</span>
+                {% if t.days_left is not none and t.days_left <= 7 %}
+                  <span class="chip chip-urgent">{{ icon('clock') }} {{ t.days_left }}d left</span>
+                {% endif %}
+              </div>
+            </div>
+
+            <h2 class="opp-title">{{ t.title }}</h2>
+
+            <div class="opp-meta">
+              <span class="meta-item">{{ icon('building') }} {{ t.buyer }}</span>
+              <span class="meta-item {% if t.days_left is not none and t.days_left <= 7 %}meta-urgent{% elif t.days_left is not none and t.days_left <= 14 %}meta-warn{% endif %}">
+                {{ icon('calendar') }} {{ t.closing }}{% if t.days_left is not none %} · {{ t.days_left }}d{% endif %}
+              </span>
+            </div>
+
+            {% if t.desc %}<p class="opp-desc">{{ t.desc }}</p>{% endif %}
+
+            {% if t.matched_terms %}
+              <div class="matched">{{ icon('key') }} {{ t.matched_terms }}</div>
+            {% endif %}
+
+            <div class="opp-footer">
+              {% if t.link %}
+                <a class="cta" href="{{ t.link }}" target="_blank" rel="noopener">
+                  {%- if t.type == 'grant' %}View Grant
+                  {%- elif t.type == 'accelerator' %}View Programme
+                  {%- elif t.type == 'loan' %}View Loan
+                  {%- else %}View Document{% endif %}
+                  {{ icon('external') }}
+                </a>
+              {% else %}
+                <span class="no-link">No link available</span>
+              {% endif %}
+              <span class="source-tag">{{ t.source or 'source' }}</span>
+            </div>
+          </article>
+        {% endfor %}
+      </section>
+    {% endif %}
+
+  </main>
+
+  <!-- Ticker -->
+  {% if tenders %}
+  <div class="ticker-wrap">
+    <div class="ticker">
+      <div class="ticker-item">{{ icon('broadcast') }} Top match — {{ tenders[0].title }} (Closes: {{ tenders[0].closing }})</div>
+      <div class="ticker-item">{{ icon('zap') }} Status: {{ source_status.ticker }}</div>
+      <div class="ticker-item">{{ icon('target') }} Tracking: Tenders, BPO, Grants, Accelerators &amp; Loans</div>
+      <div class="ticker-item">{{ icon('search') }} {{ stats.total }} matches across all sources</div>
+      <div class="ticker-item">{{ icon('broadcast') }} Top match — {{ tenders[0].title }} (Closes: {{ tenders[0].closing }})</div>
+      <div class="ticker-item">{{ icon('zap') }} Status: {{ source_status.ticker }}</div>
+      <div class="ticker-item">{{ icon('target') }} Tracking: Tenders, BPO, Grants, Accelerators &amp; Loans</div>
+      <div class="ticker-item">{{ icon('search') }} {{ stats.total }} matches across all sources</div>
+    </div>
+  </div>
+  {% endif %}
+
+</body>
+</html>
